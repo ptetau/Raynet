@@ -1,6 +1,7 @@
-"""Trains DCNRTReconstructorV02 across coupled multi-frame shards using warmup + truncated BPTT."""
+"""Trains DCNRTReconstructorV02 across coupled multi-frame shards using warmup + truncated BPTT.
+Supports Sprint 1/2 ablation flags: --n2n (E02), --pu21 (E11), --wavelet (E14)."""
 
-import json
+import argparse
 import random
 from pathlib import Path
 
@@ -13,8 +14,18 @@ from shard_dataset import clip_to_tensors, load_shard_clip
 
 
 def main() -> None:
-    torch.manual_seed(2026)
-    random.seed(2026)
+    parser = argparse.ArgumentParser(description="Train DCNRTReconstructorV02")
+    parser.add_argument("--epochs", type=int, default=52)
+    parser.add_argument("--lr", type=float, default=4.0e-3)
+    parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--n2n", action="store_true", help="Enable E02 Nonlinear Noise2Noise loss")
+    parser.add_argument("--pu21", action="store_true", help="Enable E11 PU21 perceptual HDR loss")
+    parser.add_argument("--wavelet", action="store_true", help="Enable E14 Haar wavelet HF loss")
+    parser.add_argument("--out-dir", type=str, default="/home/antigravity/models")
+    args = parser.parse_args()
+
+    torch.manual_seed(args.seed)
+    random.seed(args.seed)
 
     shard_dir = Path("/home/antigravity/data/shards")
     train_names = [
@@ -32,9 +43,14 @@ def main() -> None:
         print(f"Loaded {name}: {len(clips[-1][1])} frames @ {raw['width_t']}x{raw['height_t']}")
 
     model = DCNRTReconstructorV02()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=4.0e-3, weight_decay=1e-4)
-    epochs = 52
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    epochs = args.epochs
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs * len(clips))
+
+    print(
+        f"Config: epochs={epochs}, lr={args.lr}, seed={args.seed}, "
+        f"n2n={args.n2n}, pu21={args.pu21}, wavelet={args.wavelet}, out_dir={args.out_dir}"
+    )
 
     warmup_frames = 3
     for epoch in range(1, epochs + 1):
@@ -89,6 +105,9 @@ def main() -> None:
                         prev_pred_spec=prev_pred_s,
                         prev_ref_spec=prev_ref_s,
                         mv_virtual_spec_conf=fr["mv_virtual_spec_conf"].unsqueeze(0),
+                        use_n2n=args.n2n,
+                        use_pu21=args.pu21,
+                        use_wavelet=args.wavelet,
                     )
                     # Temporal gradient attenuation across BPTT window
                     weight_t = 0.92 ** max(0, len(frames) - 1 - f_idx)
@@ -122,13 +141,14 @@ def main() -> None:
             ep_temp += clip_temp / max(1, n_loss_frames)
             ep_energy += clip_energy / max(1, n_loss_frames)
 
-        if epoch in (1, 5, 10, 15, 20, 25, epochs):
+        if epoch in (1, 5, 10, 15, 20, 25, 35, epochs):
             n = len(clips)
             print(
                 f"Epoch {epoch:2d}/{epochs} | Loss={ep_loss/n:.4f} | Temp={ep_temp/n:.4f} | Energy={ep_energy/n:.4f}"
             )
 
-    out_dir = Path("/home/antigravity/models")
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     model.eval()
     model.export_artifacts(out_dir)
 
@@ -140,7 +160,7 @@ def main() -> None:
         pt_h, pt_bd, pt_bs = model.forward_internal_net(test_f, test_c)
     ort_h, ort_bd, ort_bs = sess.run(None, {"feat_in": test_f.numpy(), "cond": test_c.numpy()})
     max_diff = float((pt_h.numpy() - ort_h).__abs__().max())
-    print(f"Exported reconstructor_v02.onnx / .bin / webgl_weights.json (ONNX max diff={max_diff:.2e})")
+    print(f"Exported reconstructor_v02.onnx / .bin / webgl_weights.json to {out_dir} (ONNX max diff={max_diff:.2e})")
     assert max_diff < 1e-4, f"ONNX mismatch: {max_diff}"
 
 

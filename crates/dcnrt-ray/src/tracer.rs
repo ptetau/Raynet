@@ -10,8 +10,8 @@ use crate::material::{
     refract_dir, sample_cosine_hemisphere, sample_ggx_vndf,
 };
 use dcnrt_math::{
-    clamp_f32, philox4x32_10, subpixel_phase_offset, Vec3, DIM_BSDF_DIR, DIM_BSDF_LOBE,
-    DIM_FILTER_X, DIM_NEE_LIGHT, DIM_NEE_U, DIM_RR, DIM_SHUTTER,
+    clamp_f32, philox4x32_10, philox4x32_10_bn, subpixel_phase_offset, Vec3, DIM_BSDF_DIR,
+    DIM_BSDF_LOBE, DIM_FILTER_X, DIM_NEE_LIGHT, DIM_NEE_U, DIM_RR, DIM_SHUTTER,
 };
 use dcnrt_sim::{
     LightState, SimWorld, SubstepWindow, FLAG_CONDUCTOR, FLAG_SSS, FLAG_TRANSMISSIVE,
@@ -30,6 +30,8 @@ pub struct RenderConfig {
     pub high_spp: u32,
     pub shutter_ratio: f32,
     pub max_bounces: u32,
+    /// E59: Enable Cranley-Patterson rotated R2 blue-noise screen-space sample decorrelation.
+    pub blue_noise: bool,
 }
 
 impl Default for RenderConfig {
@@ -42,6 +44,7 @@ impl Default for RenderConfig {
             high_spp: 128,
             shutter_ratio: 0.0,
             max_bounces: 10,
+            blue_noise: false,
         }
     }
 }
@@ -153,6 +156,9 @@ fn trace_pixel_sample(
     // Sample 0 with shutter_ratio == 0 matches primary visibility jitter; sample >= 1 adds stratified tent/box jitter
     let (jx, jy) = if sample_idx == 0 && cfg.shutter_ratio <= 0.0 {
         (world.camera.jitter_px[0], world.camera.jitter_px[1])
+    } else if cfg.blue_noise {
+        let u_filt = philox4x32_10_bn(frame_idx, x_t, y_t, sample_idx, 0, DIM_FILTER_X, seed);
+        (u_filt[0] - 0.5, u_filt[1] - 0.5)
     } else {
         let u_filt = philox4x32_10(frame_idx, pix_lin, sample_idx, 0, DIM_FILTER_X, seed);
         (u_filt[0] - 0.5, u_filt[1] - 0.5)

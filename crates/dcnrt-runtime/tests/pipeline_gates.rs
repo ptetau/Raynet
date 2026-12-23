@@ -150,6 +150,7 @@ fn test_pause_motion_vector_zero_invariant() {
         high_spp: 8,
         shutter_ratio: 0.0,
         max_bounces: 4,
+        blue_noise: false,
     };
     let buf = render_online_low(&w, &win, &cfg);
     for mv in &buf.mv_backward {
@@ -184,6 +185,7 @@ fn test_zero_ulp_prefix_parity() {
         high_spp: 32,
         shutter_ratio: 0.25,
         max_bounces: 6,
+        blue_noise: false,
     };
     let online = render_online_low(&w, &win, &cfg);
     let offline = render_offline_coupled(&w, &win, &cfg);
@@ -245,6 +247,7 @@ fn test_statistical_unbiasedness_zscore() {
             high_spp: 96,
             shutter_ratio: 0.0,
             max_bounces: 6,
+        blue_noise: false,
         };
         let buf = render_offline_coupled(&w, &win, &cfg);
         let mut sum_low = 0.0f64;

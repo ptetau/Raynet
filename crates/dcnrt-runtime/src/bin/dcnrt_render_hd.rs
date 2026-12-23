@@ -30,6 +30,7 @@ fn main() {
         high_spp: 1024,
         shutter_ratio: 0.0,
         max_bounces: 8,
+        blue_noise: std::env::var("DCNRT_BLUE_NOISE").ok().as_deref() == Some("1"),
     };
 
     let targets = [

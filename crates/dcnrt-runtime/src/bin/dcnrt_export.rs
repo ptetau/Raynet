@@ -22,6 +22,7 @@ fn main() {
         high_spp: 64,
         shutter_ratio: 0.25,
         max_bounces: 8,
+        blue_noise: std::env::var("DCNRT_BLUE_NOISE").ok().as_deref() == Some("1"),
     };
 
     let jobs: Vec<(&str, SceneId, u64, bool, usize, f32, bool)> = vec![
