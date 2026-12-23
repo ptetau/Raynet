@@ -9,6 +9,7 @@
 !/outputs/
 !/python/
 !/scripts/
+!/verus/
 !/web/
 
 __pycache__/

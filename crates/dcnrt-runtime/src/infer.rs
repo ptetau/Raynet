@@ -164,155 +164,199 @@ impl RuntimeReconstructor {
         let mut hist_spec_w = vec![[0.0f32; 3]; np_t];
         let mut valid_mask = vec![0.0f32; np_t];
 
-        // First compute exact demodulated active pixels + edge-aware 2x2 splat at target res
+        // 1. Row-parallel demodulated active pixels at internal resolution
         let mut active_demod_diff = vec![[0.0f32; 3]; wi * hi];
         let mut active_demod_spec = vec![[0.0f32; 3]; wi * hi];
-        for v in 0..hi {
-            for u in 0..wi {
-                let xt = u * s + dx as usize;
+        active_demod_diff
+            .par_chunks_mut(wi)
+            .zip(active_demod_spec.par_chunks_mut(wi))
+            .enumerate()
+            .for_each(|(v, (row_d, row_s))| {
                 let yt = v * s + dy as usize;
-                let idx_t = yt * wt + xt;
-                let idx_i = v * wi + u;
-                let ld = Vec3::from_array(buf.rgb_diff_low[idx_i]);
-                let ls = Vec3::from_array(buf.rgb_spec_low[idx_i]);
-                let norm_r = buf.normal_oct_rough[idx_t];
-                let n = oct_decode([norm_r[0], norm_r[1]]);
-                let flags = buf.material_entity_id[idx_t] & 0xF;
-                let (td, ts) = demodulate_split(
-                    ld,
-                    ls,
-                    exp_s,
-                    Vec3::from_array(buf.albedo_diff[idx_t]),
-                    Vec3::from_array(buf.spec_f0[idx_t]),
-                    norm_r[2],
-                    clamp_f32(n.z.abs(), 0.2, 1.0),
-                    (flags & FLAG_TRANSMISSIVE) != 0,
-                    (flags & FLAG_SSS) != 0,
-                    buf.mv_virtual_spec_conf[idx_t][3],
-                );
-                active_demod_diff[idx_i] = [
-                    logf(1.0 + td.x.max(0.0)),
-                    logf(1.0 + td.y.max(0.0)),
-                    logf(1.0 + td.z.max(0.0)),
-                ];
-                active_demod_spec[idx_i] = [
-                    logf(1.0 + ts.x.max(0.0)),
-                    logf(1.0 + ts.y.max(0.0)),
-                    logf(1.0 + ts.z.max(0.0)),
-                ];
-            }
-        }
+                let row_off_i = v * wi;
+                let row_off_t = yt * wt;
+                for u in 0..wi {
+                    let xt = u * s + dx as usize;
+                    let idx_t = row_off_t + xt;
+                    let idx_i = row_off_i + u;
+                    let ld = Vec3::from_array(buf.rgb_diff_low[idx_i]);
+                    let ls = Vec3::from_array(buf.rgb_spec_low[idx_i]);
+                    let norm_r = buf.normal_oct_rough[idx_t];
+                    let n = oct_decode([norm_r[0], norm_r[1]]);
+                    let flags = buf.material_entity_id[idx_t] & 0xF;
+                    let (td, ts) = demodulate_split(
+                        ld,
+                        ls,
+                        exp_s,
+                        Vec3::from_array(buf.albedo_diff[idx_t]),
+                        Vec3::from_array(buf.spec_f0[idx_t]),
+                        norm_r[2],
+                        clamp_f32(n.z.abs(), 0.2, 1.0),
+                        (flags & FLAG_TRANSMISSIVE) != 0,
+                        (flags & FLAG_SSS) != 0,
+                        buf.mv_virtual_spec_conf[idx_t][3],
+                    );
+                    row_d[u] = [
+                        logf(1.0 + td.x.max(0.0)),
+                        logf(1.0 + td.y.max(0.0)),
+                        logf(1.0 + td.z.max(0.0)),
+                    ];
+                    row_s[u] = [
+                        logf(1.0 + ts.x.max(0.0)),
+                        logf(1.0 + ts.y.max(0.0)),
+                        logf(1.0 + ts.z.max(0.0)),
+                    ];
+                }
+            });
 
-        // Edge-aware joint-bilateral splat of low-spp + dual-MV history warp across target pixels
-        for yt in 0..ht {
-            for xt in 0..wt {
-                let idx_t = yt * wt + xt;
-                let u_c = (xt / s).min(wi - 1);
+        // 2. Row-parallel edge-aware joint-bilateral splat of low-spp + dual-MV history warp
+        let active_diff_ref = &active_demod_diff;
+        let active_spec_ref = &active_demod_spec;
+        let hist_valid = hist.valid && !manifest.hard_cut_reset;
+        let hist_diff_ref = &hist.diff_log;
+        let hist_spec_ref = &hist.spec_log;
+
+        base_diff_log
+            .par_chunks_mut(wt)
+            .zip(base_spec_log.par_chunks_mut(wt))
+            .zip(hdr_low_nearest.par_chunks_mut(wt))
+            .zip(hist_diff_g.par_chunks_mut(wt))
+            .zip(hist_spec_g.par_chunks_mut(wt))
+            .zip(hist_diff_w.par_chunks_mut(wt))
+            .zip(hist_spec_w.par_chunks_mut(wt))
+            .zip(valid_mask.par_chunks_mut(wt))
+            .enumerate()
+            .for_each(|(yt, (((((((r_bd, r_bs), r_low), r_hdg), r_hsg), r_hdw), r_hsw), r_val))| {
                 let v_c = (yt / s).min(hi - 1);
-                let low_idx_c = v_c * wi + u_c;
-                hdr_low_nearest[idx_t] = [
-                    buf.rgb_diff_low[low_idx_c][0] + buf.rgb_spec_low[low_idx_c][0],
-                    buf.rgb_diff_low[low_idx_c][1] + buf.rgb_spec_low[low_idx_c][1],
-                    buf.rgb_diff_low[low_idx_c][2] + buf.rgb_spec_low[low_idx_c][2],
-                ];
+                let row_off_t = yt * wt;
+                for xt in 0..wt {
+                    let idx_t = row_off_t + xt;
+                    let u_c = (xt / s).min(wi - 1);
+                    let low_idx_c = v_c * wi + u_c;
+                    let ld_c = buf.rgb_diff_low[low_idx_c];
+                    let ls_c = buf.rgb_spec_low[low_idx_c];
+                    r_low[xt] = [ld_c[0] + ls_c[0], ld_c[1] + ls_c[1], ld_c[2] + ls_c[2]];
 
-                let z_c = buf.depth_linear_grad[idx_t][0];
-                let n_c = oct_decode([buf.normal_oct_rough[idx_t][0], buf.normal_oct_rough[idx_t][1]]);
-                let mut w_sum = 0.0f32;
-                let mut acc_d = [0.0f32; 3];
-                let mut acc_s = [0.0f32; 3];
-                for dv in -1isize..=1 {
-                    let vn = (v_c as isize + dv).clamp(0, hi as isize - 1) as usize;
-                    for du in -1isize..=1 {
-                        let un = (u_c as isize + du).clamp(0, wi as isize - 1) as usize;
-                        let sx = un * s + dx as usize;
+                    let z_c = buf.depth_linear_grad[idx_t][0];
+                    let inv_z = 1.0 / (z_c + 0.1);
+                    let n_c = oct_decode([buf.normal_oct_rough[idx_t][0], buf.normal_oct_rough[idx_t][1]]);
+                    let mut w_sum = 0.0f32;
+                    let mut acc_d = [0.0f32; 3];
+                    let mut acc_s = [0.0f32; 3];
+                    for dv in -1isize..=1 {
+                        let vn = (v_c as isize + dv).clamp(0, hi as isize - 1) as usize;
                         let sy = vn * s + dy as usize;
-                        let sidx_t = sy * wt + sx;
-                        let sidx_i = vn * wi + un;
-                        let z_n = buf.depth_linear_grad[sidx_t][0];
-                        let n_n = oct_decode([buf.normal_oct_rough[sidx_t][0], buf.normal_oct_rough[sidx_t][1]]);
-                        let dz = fabsf(z_n - z_c) / (z_c + 0.1);
-                        let ndot = n_c.dot(n_n).max(0.0);
-                        let dist2 = ((sx as f32 - xt as f32).powi(2) + (sy as f32 - yt as f32).powi(2)) * 0.25;
-                        let weight = expf(-dz * 12.0 - dist2) * (ndot * ndot + 0.01);
-                        w_sum += weight;
-                        for c in 0..3 {
-                            acc_d[c] += active_demod_diff[sidx_i][c] * weight;
-                            acc_s[c] += active_demod_spec[sidx_i][c] * weight;
+                        let dyp = sy as f32 - yt as f32;
+                        let dyp2 = dyp * dyp;
+                        let vn_off_t = sy * wt;
+                        let vn_off_i = vn * wi;
+                        for du in -1isize..=1 {
+                            let un = (u_c as isize + du).clamp(0, wi as isize - 1) as usize;
+                            let sx = un * s + dx as usize;
+                            let sidx_t = vn_off_t + sx;
+                            let sidx_i = vn_off_i + un;
+                            let z_n = buf.depth_linear_grad[sidx_t][0];
+                            let n_n = oct_decode([buf.normal_oct_rough[sidx_t][0], buf.normal_oct_rough[sidx_t][1]]);
+                            let dz = fabsf(z_n - z_c) * inv_z;
+                            let ndot = n_c.dot(n_n).max(0.0);
+                            let dxp = sx as f32 - xt as f32;
+                            let dist2 = (dxp * dxp + dyp2) * 0.25;
+                            let weight = expf(-dz * 12.0 - dist2) * (ndot * ndot + 0.01);
+                            w_sum += weight;
+                            let ad = active_diff_ref[sidx_i];
+                            let as_ = active_spec_ref[sidx_i];
+                            acc_d[0] += ad[0] * weight;
+                            acc_d[1] += ad[1] * weight;
+                            acc_d[2] += ad[2] * weight;
+                            acc_s[0] += as_[0] * weight;
+                            acc_s[1] += as_[1] * weight;
+                            acc_s[2] += as_[2] * weight;
                         }
                     }
-                }
-                let inv_w = if w_sum > 1e-6 { 1.0 / w_sum } else { 1.0 };
-                base_diff_log[idx_t] = [acc_d[0] * inv_w, acc_d[1] * inv_w, acc_d[2] * inv_w];
-                base_spec_log[idx_t] = [acc_s[0] * inv_w, acc_s[1] * inv_w, acc_s[2] * inv_w];
+                    let inv_w = if w_sum > 1e-6 { 1.0 / w_sum } else { 1.0 };
+                    r_bd[xt] = [acc_d[0] * inv_w, acc_d[1] * inv_w, acc_d[2] * inv_w];
+                    r_bs[xt] = [acc_s[0] * inv_w, acc_s[1] * inv_w, acc_s[2] * inv_w];
 
-                let dis_conf = ((buf.disocclusion_flags_mask[idx_t] >> 8) as f32) / 255.0;
-                let v_ok = if hist.valid && !manifest.hard_cut_reset {
-                    dis_conf
-                } else {
-                    0.0
-                };
-                valid_mask[idx_t] = v_ok;
+                    let dis_conf = ((buf.disocclusion_flags_mask[idx_t] >> 8) as f32) * (1.0 / 255.0);
+                    let v_ok = if hist_valid { dis_conf } else { 0.0 };
+                    r_val[xt] = v_ok;
 
-                if v_ok > 0.01 {
-                    let mv_b = buf.mv_backward[idx_t];
-                    let mv_vs = buf.mv_virtual_spec_conf[idx_t];
-                    let c_sp = mv_vs[2];
-                    let mvs_x = mv_b[0] + (mv_vs[0] - mv_b[0]) * c_sp;
-                    let mvs_y = mv_b[1] + (mv_vs[1] - mv_b[1]) * c_sp;
+                    if v_ok > 0.01 {
+                        let mv_b = buf.mv_backward[idx_t];
+                        let mv_vs = buf.mv_virtual_spec_conf[idx_t];
+                        let c_sp = mv_vs[2];
+                        let mvs_x = mv_b[0] + (mv_vs[0] - mv_b[0]) * c_sp;
+                        let mvs_y = mv_b[1] + (mv_vs[1] - mv_b[1]) * c_sp;
 
-                    let hd = sample_bilinear(&hist.diff_log, wt, ht, xt as f32 + mv_b[0], yt as f32 + mv_b[1]);
-                    let hs = sample_bilinear(&hist.spec_log, wt, ht, xt as f32 + mvs_x, yt as f32 + mvs_y);
-                    hist_diff_w[idx_t] = hd;
-                    hist_spec_w[idx_t] = hs;
-                    for c in 0..3 {
-                        hist_diff_g[idx_t][c] = hd[c] * (1.0 - beta_diff);
-                        hist_spec_g[idx_t][c] = hs[c] * (1.0 - beta_spec);
+                        let hd = sample_bilinear(hist_diff_ref, wt, ht, xt as f32 + mv_b[0], yt as f32 + mv_b[1]);
+                        let hs = sample_bilinear(hist_spec_ref, wt, ht, xt as f32 + mvs_x, yt as f32 + mvs_y);
+                        r_hdw[xt] = hd;
+                        r_hsw[xt] = hs;
+                        let keep_d = 1.0 - beta_diff;
+                        let keep_s = 1.0 - beta_spec;
+                        r_hdg[xt] = [hd[0] * keep_d, hd[1] * keep_d, hd[2] * keep_d];
+                        r_hsg[xt] = [hs[0] * keep_s, hs[1] * keep_s, hs[2] * keep_s];
                     }
                 }
-            }
-        }
+            });
 
-        // 3. Build 16-ch internal tensor at W_I x H_I
+        // 3. Row-parallel 16-ch internal tensor build at W_I x H_I
         let np_i = wi * hi;
         let mut feat_in = vec![[0.0f32; 16]; np_i];
-        for v in 0..hi {
-            for u in 0..wi {
-                let idx_i = v * wi + u;
-                let xt = u * s + dx as usize;
+        let hdg_ref = &hist_diff_g;
+        let hsg_ref = &hist_spec_g;
+        let val_ref = &valid_mask;
+        let inv_s2 = 1.0 / ((s * s) as f32);
+        feat_in
+            .par_chunks_mut(wi)
+            .enumerate()
+            .for_each(|(v, row_f)| {
                 let yt = v * s + dy as usize;
-                let idx_t = yt * wt + xt;
-                let mut f = [0.0f32; 16];
-                f[0..3].copy_from_slice(&active_demod_diff[idx_i]);
-                f[3..6].copy_from_slice(&active_demod_spec[idx_i]);
-                // Average warped history across 2x2 cell
-                let mut hd_avg = [0.0f32; 3];
-                let mut hs_avg = [0.0f32; 3];
-                let mut v_avg = 0.0f32;
-                for sy in 0..s {
-                    for sx in 0..s {
-                        let p = (yt.min(ht - s) / s * s + sy) * wt + (xt.min(wt - s) / s * s + sx);
-                        for c in 0..3 {
-                            hd_avg[c] += hist_diff_g[p][c];
-                            hs_avg[c] += hist_spec_g[p][c];
+                let y_base = (yt.min(ht - s) / s) * s;
+                let row_off_i = v * wi;
+                let row_off_t = yt * wt;
+                for u in 0..wi {
+                    let idx_i = row_off_i + u;
+                    let xt = u * s + dx as usize;
+                    let idx_t = row_off_t + xt;
+                    let x_base = (xt.min(wt - s) / s) * s;
+                    let mut f = [0.0f32; 16];
+                    f[0..3].copy_from_slice(&active_diff_ref[idx_i]);
+                    f[3..6].copy_from_slice(&active_spec_ref[idx_i]);
+
+                    let mut hd_avg = [0.0f32; 3];
+                    let mut hs_avg = [0.0f32; 3];
+                    let mut v_avg = 0.0f32;
+                    for sy in 0..s {
+                        let py_off = (y_base + sy) * wt;
+                        for sx in 0..s {
+                            let p = py_off + (x_base + sx);
+                            let hg = hdg_ref[p];
+                            let sg = hsg_ref[p];
+                            hd_avg[0] += hg[0];
+                            hd_avg[1] += hg[1];
+                            hd_avg[2] += hg[2];
+                            hs_avg[0] += sg[0];
+                            hs_avg[1] += sg[1];
+                            hs_avg[2] += sg[2];
+                            v_avg += val_ref[p];
                         }
-                        v_avg += valid_mask[p];
                     }
+                    f[6] = hd_avg[0] * inv_s2;
+                    f[7] = hd_avg[1] * inv_s2;
+                    f[8] = hd_avg[2] * inv_s2;
+                    f[9] = hs_avg[0] * inv_s2;
+                    f[10] = hs_avg[1] * inv_s2;
+                    f[11] = hs_avg[2] * inv_s2;
+                    let nr = buf.normal_oct_rough[idx_t];
+                    let nw = oct_decode([nr[0], nr[1]]);
+                    f[12] = nw.x;
+                    f[13] = nw.y;
+                    f[14] = nr[2];
+                    f[15] = v_avg * inv_s2;
+                    row_f[u] = f;
                 }
-                let inv_s2 = 1.0 / ((s * s) as f32);
-                for c in 0..3 {
-                    f[6 + c] = hd_avg[c] * inv_s2;
-                    f[9 + c] = hs_avg[c] * inv_s2;
-                }
-                let nr = buf.normal_oct_rough[idx_t];
-                let nw = oct_decode([nr[0], nr[1]]);
-                f[12] = nw.x;
-                f[13] = nw.y;
-                f[14] = nr[2];
-                f[15] = v_avg * inv_s2;
-                feat_in[idx_i] = f;
-            }
-        }
+            });
 
         // 4. Stem (16 -> 8, k=3, d=1) + FiLM
         let off_stem = 418;
@@ -331,109 +375,129 @@ impl RuntimeReconstructor {
         let off_head = off_b3 + 584;
         let head = conv2d_8_to_12(&z3, wi, hi, &w[off_head..off_head + 876]);
 
-        // 7. Target-res joint-bilateral upsampling + confidence shrinkage + fallback_mask + remodulation
+        // 7. Row-parallel target-res joint-bilateral upsampling + convex blend + fallback_mask + remodulation
         let mut hdr_composite = vec![[0.0f32; 3]; np_t];
         let mut fallback_mask = vec![0u8; np_t];
         let mut next_diff_log = vec![[0.0f32; 3]; np_t];
         let mut next_spec_log = vec![[0.0f32; 3]; np_t];
 
-        for yt in 0..ht {
-            for xt in 0..wt {
-                let idx_t = yt * wt + xt;
-                let u_f = (xt as f32 + 0.5) / (s as f32) - 0.5;
-                let v_f = (yt as f32 + 0.5) / (s as f32) - 0.5;
-                let u0 = (u_f.floor() as isize).clamp(0, wi as isize - 1) as usize;
-                let v0 = (v_f.floor() as isize).clamp(0, hi as isize - 1) as usize;
+        let bd_ref = &base_diff_log;
+        let bs_ref = &base_spec_log;
+        let hdw_ref = &hist_diff_w;
+        let hsw_ref = &hist_spec_w;
+        let head_ref = &head;
+        let inv_s = 1.0 / (s as f32);
+        let max_mv_fb = 0.20 * (wt as f32);
 
-                let z_c = buf.depth_linear_grad[idx_t][0];
-                let n_c = oct_decode([buf.normal_oct_rough[idx_t][0], buf.normal_oct_rough[idx_t][1]]);
-                let mut h_pred = [0.0f32; 12];
-                let mut w_sum = 0.0f32;
-                for dv in 0..=1usize {
-                    let vn = (v0 + dv).min(hi - 1);
-                    for du in 0..=1usize {
-                        let un = (u0 + du).min(wi - 1);
-                        let sx = (un * s + dx as usize).min(wt - 1);
+        hdr_composite
+            .par_chunks_mut(wt)
+            .zip(fallback_mask.par_chunks_mut(wt))
+            .zip(next_diff_log.par_chunks_mut(wt))
+            .zip(next_spec_log.par_chunks_mut(wt))
+            .enumerate()
+            .for_each(|(yt, (((r_hdr, r_fb), r_nd), r_ns))| {
+                let v_f = (yt as f32 + 0.5) * inv_s - 0.5;
+                let v0 = (v_f.floor() as isize).clamp(0, hi as isize - 1) as usize;
+                let row_off_t = yt * wt;
+                for xt in 0..wt {
+                    let idx_t = row_off_t + xt;
+                    let u_f = (xt as f32 + 0.5) * inv_s - 0.5;
+                    let u0 = (u_f.floor() as isize).clamp(0, wi as isize - 1) as usize;
+
+                    let z_c = buf.depth_linear_grad[idx_t][0];
+                    let inv_z = 1.0 / (z_c + 0.1);
+                    let n_c = oct_decode([buf.normal_oct_rough[idx_t][0], buf.normal_oct_rough[idx_t][1]]);
+                    let mut h_pred = [0.0f32; 12];
+                    let mut w_sum = 0.0f32;
+                    for dv in 0..=1usize {
+                        let vn = (v0 + dv).min(hi - 1);
                         let sy = (vn * s + dy as usize).min(ht - 1);
-                        let sidx_t = sy * wt + sx;
-                        let z_n = buf.depth_linear_grad[sidx_t][0];
-                        let n_n = oct_decode([buf.normal_oct_rough[sidx_t][0], buf.normal_oct_rough[sidx_t][1]]);
-                        let dz = fabsf(z_n - z_c) / (z_c + 0.1);
-                        let ndot = n_c.dot(n_n).max(0.0);
-                        let bil = (1.0 - fabsf(u_f - un as f32)).max(0.1) * (1.0 - fabsf(v_f - vn as f32)).max(0.1);
-                        let weight = bil * expf(-dz * 10.0) * (ndot * ndot + 0.02);
-                        w_sum += weight;
-                        let hi_idx = vn * wi + un;
-                        for c in 0..12 {
-                            h_pred[c] += head[hi_idx][c] * weight;
+                        let bil_v = (1.0 - fabsf(v_f - vn as f32)).max(0.1);
+                        let vn_off_t = sy * wt;
+                        let vn_off_i = vn * wi;
+                        for du in 0..=1usize {
+                            let un = (u0 + du).min(wi - 1);
+                            let sx = (un * s + dx as usize).min(wt - 1);
+                            let sidx_t = vn_off_t + sx;
+                            let z_n = buf.depth_linear_grad[sidx_t][0];
+                            let n_n = oct_decode([buf.normal_oct_rough[sidx_t][0], buf.normal_oct_rough[sidx_t][1]]);
+                            let dz = fabsf(z_n - z_c) * inv_z;
+                            let ndot = n_c.dot(n_n).max(0.0);
+                            let bil = (1.0 - fabsf(u_f - un as f32)).max(0.1) * bil_v;
+                            let weight = bil * expf(-dz * 10.0) * (ndot * ndot + 0.02);
+                            w_sum += weight;
+                            let hv = head_ref[vn_off_i + un];
+                            for c in 0..12 {
+                                h_pred[c] += hv[c] * weight;
+                            }
                         }
                     }
+                    let inv_w = if w_sum > 1e-6 { 1.0 / w_sum } else { 1.0 };
+                    for c in 0..12 {
+                        h_pred[c] *= inv_w;
+                    }
+
+                    let gamma_d = sigmoid(h_pred[0]);
+                    let gamma_s = sigmoid(h_pred[4]);
+                    let v_m = val_ref[idx_t];
+                    let blend_d = sigmoid(h_pred[8]) * v_m * (1.0 - beta_diff);
+                    let blend_s = sigmoid(h_pred[9]) * v_m * (1.0 - beta_spec);
+                    let fb_conf = sigmoid(h_pred[10]);
+
+                    let mv_b = buf.mv_backward[idx_t];
+                    let mv_len = sqrtf(mv_b[0] * mv_b[0] + mv_b[1] * mv_b[1]);
+
+                    let bdl = bd_ref[idx_t];
+                    let bsl = bs_ref[idx_t];
+                    let hdw = hdw_ref[idx_t];
+                    let hsw = hsw_ref[idx_t];
+                    let mut fin_d = [0.0f32; 3];
+                    let mut fin_s = [0.0f32; 3];
+                    for c in 0..3 {
+                        let raw_d = gamma_d * bdl[c] + h_pred[1 + c];
+                        let raw_s = gamma_s * bsl[c] + h_pred[5 + c];
+                        fin_d[c] = raw_d * (1.0 - blend_d) + hdw[c] * blend_d;
+                        fin_s[c] = raw_s * (1.0 - blend_s) + hsw[c] * blend_s;
+                    }
+
+                    let bad_num = !fin_d.iter().all(|v| v.is_finite()) || !fin_s.iter().all(|v| v.is_finite());
+                    if mv_len > max_mv_fb || bad_num || fb_conf < 0.05 {
+                        r_fb[xt] = 1;
+                        fin_d = atrous_fallback(bd_ref, buf, xt, yt, wt, ht);
+                        fin_s = atrous_fallback(bs_ref, buf, xt, yt, wt, ht);
+                    }
+
+                    r_nd[xt] = fin_d;
+                    r_ns[xt] = fin_s;
+
+                    let td = Vec3::new(
+                        (expf(clamp_f32(fin_d[0], -4.0, 10.0)) - 1.0).max(0.0),
+                        (expf(clamp_f32(fin_d[1], -4.0, 10.0)) - 1.0).max(0.0),
+                        (expf(clamp_f32(fin_d[2], -4.0, 10.0)) - 1.0).max(0.0),
+                    );
+                    let ts = Vec3::new(
+                        (expf(clamp_f32(fin_s[0], -4.0, 10.0)) - 1.0).max(0.0),
+                        (expf(clamp_f32(fin_s[1], -4.0, 10.0)) - 1.0).max(0.0),
+                        (expf(clamp_f32(fin_s[2], -4.0, 10.0)) - 1.0).max(0.0),
+                    );
+
+                    let flags = buf.material_entity_id[idx_t] & 0xF;
+                    let nr = buf.normal_oct_rough[idx_t];
+                    let hdr = remodulate_split(
+                        td,
+                        ts,
+                        exp_s,
+                        Vec3::from_array(buf.albedo_diff[idx_t]),
+                        Vec3::from_array(buf.spec_f0[idx_t]),
+                        nr[2],
+                        clamp_f32(n_c.z.abs(), 0.2, 1.0),
+                        (flags & FLAG_TRANSMISSIVE) != 0,
+                        (flags & FLAG_SSS) != 0,
+                        buf.mv_virtual_spec_conf[idx_t][3],
+                    );
+                    r_hdr[xt] = hdr.to_array();
                 }
-                let inv_w = if w_sum > 1e-6 { 1.0 / w_sum } else { 1.0 };
-                for c in 0..12 {
-                    h_pred[c] *= inv_w;
-                }
-
-                let gamma_d = sigmoid(h_pred[0]);
-                let gamma_s = sigmoid(h_pred[4]);
-                let blend_d = sigmoid(h_pred[8]) * valid_mask[idx_t] * (1.0 - beta_diff);
-                let blend_s = sigmoid(h_pred[9]) * valid_mask[idx_t] * (1.0 - beta_spec);
-                let fb_conf = sigmoid(h_pred[10]);
-
-                let mv_b = buf.mv_backward[idx_t];
-                let mv_vs = buf.mv_virtual_spec_conf[idx_t];
-                let _mv_vs_used = mv_vs;
-                let mv_len = sqrtf(mv_b[0] * mv_b[0] + mv_b[1] * mv_b[1]);
-
-                let mut fin_d = [0.0f32; 3];
-                let mut fin_s = [0.0f32; 3];
-                for c in 0..3 {
-                    let raw_d = gamma_d * base_diff_log[idx_t][c] + h_pred[1 + c];
-                    let raw_s = gamma_s * base_spec_log[idx_t][c] + h_pred[5 + c];
-                    fin_d[c] = raw_d * (1.0 - blend_d) + hist_diff_w[idx_t][c] * blend_d;
-                    fin_s[c] = raw_s * (1.0 - blend_s) + hist_spec_w[idx_t][c] * blend_s;
-                }
-
-                let bad_num = !fin_d.iter().all(|v| v.is_finite()) || !fin_s.iter().all(|v| v.is_finite());
-                if mv_len > 0.20 * (wt as f32) || bad_num || fb_conf < 0.05 {
-                    fallback_mask[idx_t] = 1;
-                    // 3-tap target-res edge-stopping À-Trous fallback over base_log
-                    fin_d = atrous_fallback(&base_diff_log, buf, xt, yt, wt, ht);
-                    fin_s = atrous_fallback(&base_spec_log, buf, xt, yt, wt, ht);
-                }
-
-                next_diff_log[idx_t] = fin_d;
-                next_spec_log[idx_t] = fin_s;
-
-                let td = Vec3::new(
-                    (expf(clamp_f32(fin_d[0], -4.0, 10.0)) - 1.0).max(0.0),
-                    (expf(clamp_f32(fin_d[1], -4.0, 10.0)) - 1.0).max(0.0),
-                    (expf(clamp_f32(fin_d[2], -4.0, 10.0)) - 1.0).max(0.0),
-                );
-                let ts = Vec3::new(
-                    (expf(clamp_f32(fin_s[0], -4.0, 10.0)) - 1.0).max(0.0),
-                    (expf(clamp_f32(fin_s[1], -4.0, 10.0)) - 1.0).max(0.0),
-                    (expf(clamp_f32(fin_s[2], -4.0, 10.0)) - 1.0).max(0.0),
-                );
-
-                let flags = buf.material_entity_id[idx_t] & 0xF;
-                let nr = buf.normal_oct_rough[idx_t];
-                let n = oct_decode([nr[0], nr[1]]);
-                let hdr = remodulate_split(
-                    td,
-                    ts,
-                    exp_s,
-                    Vec3::from_array(buf.albedo_diff[idx_t]),
-                    Vec3::from_array(buf.spec_f0[idx_t]),
-                    nr[2],
-                    clamp_f32(n.z.abs(), 0.2, 1.0),
-                    (flags & FLAG_TRANSMISSIVE) != 0,
-                    (flags & FLAG_SSS) != 0,
-                    buf.mv_virtual_spec_conf[idx_t][3],
-                );
-                hdr_composite[idx_t] = hdr.to_array();
-            }
-        }
+            });
 
         hist.diff_log = next_diff_log;
         hist.spec_log = next_spec_log;
@@ -499,41 +563,47 @@ fn conv2d_16_to_8(
     film_beta: &[f32; 8],
 ) -> Vec<[f32; 8]> {
     let b_off = 8 * 16 * 9;
-    let rows: Vec<usize> = (0..h_dim).collect();
-    let out_rows: Vec<Vec<[f32; 8]>> = rows
-        .par_iter()
-        .map(|&y| {
-            let mut row = Vec::with_capacity(w_dim);
-            for x in 0..w_dim {
-                let mut acc = [0.0f32; 8];
-                for oc in 0..8 {
-                    acc[oc] = weights[b_off + oc];
-                }
-                for ky in 0..3usize {
-                    let sy = (y as isize + ky as isize - 1).clamp(0, h_dim as isize - 1) as usize;
-                    for kx in 0..3usize {
-                        let sx = (x as isize + kx as isize - 1).clamp(0, w_dim as isize - 1) as usize;
-                        let pix = &inp[sy * w_dim + sx];
-                        let k = ky * 3 + kx;
+    let mut bias = [0.0f32; 8];
+    bias.copy_from_slice(&weights[b_off..b_off + 8]);
+
+    // Pack weights into L1-resident [k][ic][oc] so inner oc=0..8 maps to one AVX2 ymm vector.
+    let mut wt = [[[0.0f32; 8]; 16]; 9];
+    for oc in 0..8 {
+        let wb = oc * 16 * 9;
+        for ic in 0..16 {
+            for k in 0..9 {
+                wt[k][ic][oc] = weights[wb + ic * 9 + k];
+            }
+        }
+    }
+
+    let mut out = vec![[0.0f32; 8]; w_dim * h_dim];
+    out.par_chunks_mut(w_dim).enumerate().for_each(|(y, row)| {
+        for x in 0..w_dim {
+            let mut acc = bias;
+            for ky in 0..3usize {
+                let sy = (y as isize + ky as isize - 1).clamp(0, h_dim as isize - 1) as usize;
+                let row_off = sy * w_dim;
+                for kx in 0..3usize {
+                    let sx = (x as isize + kx as isize - 1).clamp(0, w_dim as isize - 1) as usize;
+                    let pix = &inp[row_off + sx];
+                    let wk = &wt[ky * 3 + kx];
+                    for ic in 0..16 {
+                        let p = pix[ic];
+                        let wr = &wk[ic];
                         for oc in 0..8 {
-                            let w_base = (oc * 16) * 9;
-                            let mut sum = 0.0f32;
-                            for ic in 0..16 {
-                                sum += weights[w_base + ic * 9 + k] * pix[ic];
-                            }
-                            acc[oc] += sum;
+                            acc[oc] += p * wr[oc];
                         }
                     }
                 }
-                for oc in 0..8 {
-                    acc[oc] = silu(acc[oc]) * film_gamma[oc] + film_beta[oc];
-                }
-                row.push(acc);
             }
-            row
-        })
-        .collect();
-    out_rows.into_iter().flatten().collect()
+            for oc in 0..8 {
+                acc[oc] = silu(acc[oc]) * film_gamma[oc] + film_beta[oc];
+            }
+            row[x] = acc;
+        }
+    });
+    out
 }
 
 fn conv2d_8_to_8_res(
@@ -544,76 +614,87 @@ fn conv2d_8_to_8_res(
     weights: &[f32],
 ) -> Vec<[f32; 8]> {
     let b_off = 8 * 8 * 9;
-    let rows: Vec<usize> = (0..h_dim).collect();
-    let out_rows: Vec<Vec<[f32; 8]>> = rows
-        .par_iter()
-        .map(|&y| {
-            let mut row = Vec::with_capacity(w_dim);
-            for x in 0..w_dim {
-                let mut acc = [0.0f32; 8];
-                for oc in 0..8 {
-                    acc[oc] = weights[b_off + oc];
-                }
-                for ky in 0..3isize {
-                    let sy = (y as isize + (ky - 1) * dilation).clamp(0, h_dim as isize - 1) as usize;
-                    for kx in 0..3isize {
-                        let sx = (x as isize + (kx - 1) * dilation).clamp(0, w_dim as isize - 1) as usize;
-                        let pix = &inp[sy * w_dim + sx];
-                        let k = (ky * 3 + kx) as usize;
+    let mut bias = [0.0f32; 8];
+    bias.copy_from_slice(&weights[b_off..b_off + 8]);
+
+    let mut wt = [[[0.0f32; 8]; 8]; 9];
+    for oc in 0..8 {
+        let wb = oc * 8 * 9;
+        for ic in 0..8 {
+            for k in 0..9 {
+                wt[k][ic][oc] = weights[wb + ic * 9 + k];
+            }
+        }
+    }
+
+    let mut out = vec![[0.0f32; 8]; w_dim * h_dim];
+    out.par_chunks_mut(w_dim).enumerate().for_each(|(y, row)| {
+        let y_off = y * w_dim;
+        for x in 0..w_dim {
+            let mut acc = bias;
+            for ky in 0..3isize {
+                let sy = (y as isize + (ky - 1) * dilation).clamp(0, h_dim as isize - 1) as usize;
+                let row_off = sy * w_dim;
+                for kx in 0..3isize {
+                    let sx = (x as isize + (kx - 1) * dilation).clamp(0, w_dim as isize - 1) as usize;
+                    let pix = &inp[row_off + sx];
+                    let wk = &wt[(ky * 3 + kx) as usize];
+                    for ic in 0..8 {
+                        let p = pix[ic];
+                        let wr = &wk[ic];
                         for oc in 0..8 {
-                            let w_base = (oc * 8) * 9;
-                            let mut sum = 0.0f32;
-                            for ic in 0..8 {
-                                sum += weights[w_base + ic * 9 + k] * pix[ic];
-                            }
-                            acc[oc] += sum;
+                            acc[oc] += p * wr[oc];
                         }
                     }
                 }
-                let center = &inp[y * w_dim + x];
-                for oc in 0..8 {
-                    acc[oc] = center[oc] + silu(acc[oc]);
-                }
-                row.push(acc);
             }
-            row
-        })
-        .collect();
-    out_rows.into_iter().flatten().collect()
+            let center = &inp[y_off + x];
+            for oc in 0..8 {
+                acc[oc] = center[oc] + silu(acc[oc]);
+            }
+            row[x] = acc;
+        }
+    });
+    out
 }
 
 fn conv2d_8_to_12(inp: &[[f32; 8]], w_dim: usize, h_dim: usize, weights: &[f32]) -> Vec<[f32; 12]> {
     let b_off = 12 * 8 * 9;
-    let rows: Vec<usize> = (0..h_dim).collect();
-    let out_rows: Vec<Vec<[f32; 12]>> = rows
-        .par_iter()
-        .map(|&y| {
-            let mut row = Vec::with_capacity(w_dim);
-            for x in 0..w_dim {
-                let mut acc = [0.0f32; 12];
-                for oc in 0..12 {
-                    acc[oc] = weights[b_off + oc];
-                }
-                for ky in 0..3usize {
-                    let sy = (y as isize + ky as isize - 1).clamp(0, h_dim as isize - 1) as usize;
-                    for kx in 0..3usize {
-                        let sx = (x as isize + kx as isize - 1).clamp(0, w_dim as isize - 1) as usize;
-                        let pix = &inp[sy * w_dim + sx];
-                        let k = ky * 3 + kx;
+    let mut bias = [0.0f32; 12];
+    bias.copy_from_slice(&weights[b_off..b_off + 12]);
+
+    let mut wt = [[[0.0f32; 12]; 8]; 9];
+    for oc in 0..12 {
+        let wb = oc * 8 * 9;
+        for ic in 0..8 {
+            for k in 0..9 {
+                wt[k][ic][oc] = weights[wb + ic * 9 + k];
+            }
+        }
+    }
+
+    let mut out = vec![[0.0f32; 12]; w_dim * h_dim];
+    out.par_chunks_mut(w_dim).enumerate().for_each(|(y, row)| {
+        for x in 0..w_dim {
+            let mut acc = bias;
+            for ky in 0..3usize {
+                let sy = (y as isize + ky as isize - 1).clamp(0, h_dim as isize - 1) as usize;
+                let row_off = sy * w_dim;
+                for kx in 0..3usize {
+                    let sx = (x as isize + kx as isize - 1).clamp(0, w_dim as isize - 1) as usize;
+                    let pix = &inp[row_off + sx];
+                    let wk = &wt[ky * 3 + kx];
+                    for ic in 0..8 {
+                        let p = pix[ic];
+                        let wr = &wk[ic];
                         for oc in 0..12 {
-                            let w_base = (oc * 8) * 9;
-                            let mut sum = 0.0f32;
-                            for ic in 0..8 {
-                                sum += weights[w_base + ic * 9 + k] * pix[ic];
-                            }
-                            acc[oc] += sum;
+                            acc[oc] += p * wr[oc];
                         }
                     }
                 }
-                row.push(acc);
             }
-            row
-        })
-        .collect();
-    out_rows.into_iter().flatten().collect()
+            row[x] = acc;
+        }
+    });
+    out
 }

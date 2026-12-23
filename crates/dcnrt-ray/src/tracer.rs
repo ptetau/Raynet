@@ -57,38 +57,28 @@ pub fn render_online_low(
 
     let (dx, dy) = subpixel_phase_offset(world.frame_index, cfg.scale as u32);
     let w_i = buf.width_i;
-    let h_i = buf.height_i;
     let low_spp = cfg.low_spp.max(1);
 
-    let rows: Vec<usize> = (0..h_i).collect();
-    let rendered_rows: Vec<Vec<([f32; 3], [f32; 3])>> = rows
-        .par_iter()
-        .map(|&v| {
-            let mut row = Vec::with_capacity(w_i);
+    buf.rgb_diff_low
+        .par_chunks_mut(w_i)
+        .zip(buf.rgb_spec_low.par_chunks_mut(w_i))
+        .enumerate()
+        .for_each(|(v, (row_diff, row_spec))| {
+            let y_t = (v * cfg.scale + dy as usize) as u32;
+            let inv = 1.0 / (low_spp as f32);
             for u in 0..w_i {
-                let x_t = u * cfg.scale + dx as usize;
-                let y_t = v * cfg.scale + dy as usize;
+                let x_t = (u * cfg.scale + dx as usize) as u32;
                 let mut sum_diff = Vec3::ZERO;
                 let mut sum_spec = Vec3::ZERO;
                 for s in 0..low_spp {
-                    let (ld, ls) = trace_pixel_sample(world, &bvh, window, cfg, x_t as u32, y_t as u32, s);
+                    let (ld, ls) = trace_pixel_sample(world, &bvh, window, cfg, x_t, y_t, s);
                     sum_diff += ld;
                     sum_spec += ls;
                 }
-                let inv = 1.0 / (low_spp as f32);
-                row.push(((sum_diff * inv).to_array(), (sum_spec * inv).to_array()));
+                row_diff[u] = (sum_diff * inv).to_array();
+                row_spec[u] = (sum_spec * inv).to_array();
             }
-            row
-        })
-        .collect();
-
-    for (v, row) in rendered_rows.into_iter().enumerate() {
-        for (u, (ld, ls)) in row.into_iter().enumerate() {
-            let idx_i = v * w_i + u;
-            buf.rgb_diff_low[idx_i] = ld;
-            buf.rgb_spec_low[idx_i] = ls;
-        }
-    }
+        });
     buf
 }
 
@@ -104,50 +94,45 @@ pub fn render_offline_coupled(
     let (dx, dy) = subpixel_phase_offset(world.frame_index, cfg.scale as u32);
     let low_spp = cfg.low_spp.max(1);
     let high_spp = cfg.high_spp.max(low_spp);
-
-    let rows: Vec<usize> = (0..cfg.height_t).collect();
-    let rendered_rows: Vec<Vec<([f32; 3], [f32; 3], Option<([f32; 3], [f32; 3])>)>> = rows
-        .par_iter()
-        .map(|&y_t| {
-            let mut row = Vec::with_capacity(cfg.width_t);
-            let active_y = (y_t % cfg.scale) == dy as usize;
-            for x_t in 0..cfg.width_t {
-                let active = active_y && ((x_t % cfg.scale) == dx as usize);
-                let mut sum_diff = Vec3::ZERO;
-                let mut sum_spec = Vec3::ZERO;
-                let mut low_snap: Option<([f32; 3], [f32; 3])> = None;
-
-                for s in 0..high_spp {
-                    let (ld, ls) = trace_pixel_sample(world, &bvh, window, cfg, x_t as u32, y_t as u32, s);
-                    sum_diff += ld;
-                    sum_spec += ls;
-                    if active && (s + 1 == low_spp) {
-                        let inv_low = 1.0 / (low_spp as f32);
-                        low_snap = Some(((sum_diff * inv_low).to_array(), (sum_spec * inv_low).to_array()));
-                    }
-                }
-                let inv_high = 1.0 / (high_spp as f32);
-                row.push(((sum_diff * inv_high).to_array(), (sum_spec * inv_high).to_array(), low_snap));
-            }
-            row
-        })
-        .collect();
-
+    let w_t = cfg.width_t;
     let w_i = buf.width_i;
-    for (y_t, row) in rendered_rows.into_iter().enumerate() {
-        for (x_t, (hd, hs, low_snap)) in row.into_iter().enumerate() {
-            let idx_t = y_t * cfg.width_t + x_t;
-            buf.rgb_diff_high[idx_t] = hd;
-            buf.rgb_spec_high[idx_t] = hs;
-            if let Some((ld, ls)) = low_snap {
-                let u = x_t / cfg.scale;
-                let v = y_t / cfg.scale;
-                let idx_i = v * w_i + u;
-                buf.rgb_diff_low[idx_i] = ld;
-                buf.rgb_spec_low[idx_i] = ls;
+    let scale = cfg.scale;
+    let inv_low = 1.0 / (low_spp as f32);
+    let inv_high = 1.0 / (high_spp as f32);
+
+    // Parallelize over bands of `scale` target rows so each worker owns strictly disjoint
+    // high-res rows AND its corresponding single low-res row with zero intermediate allocations.
+    buf.rgb_diff_high
+        .par_chunks_mut(w_t * scale)
+        .zip(buf.rgb_spec_high.par_chunks_mut(w_t * scale))
+        .zip(buf.rgb_diff_low.par_chunks_mut(w_i).zip(buf.rgb_spec_low.par_chunks_mut(w_i)))
+        .enumerate()
+        .for_each(|(v, ((band_hd, band_hs), (row_ld, row_ls)))| {
+            let n_rows = band_hd.len() / w_t;
+            for ry in 0..n_rows {
+                let y_t = v * scale + ry;
+                let active_y = ry == dy as usize;
+                let row_off = ry * w_t;
+                for x_t in 0..w_t {
+                    let active = active_y && ((x_t % scale) == dx as usize);
+                    let mut sum_diff = Vec3::ZERO;
+                    let mut sum_spec = Vec3::ZERO;
+
+                    for s in 0..high_spp {
+                        let (ld, ls) = trace_pixel_sample(world, &bvh, window, cfg, x_t as u32, y_t as u32, s);
+                        sum_diff += ld;
+                        sum_spec += ls;
+                        if active && (s + 1 == low_spp) {
+                            let u = x_t / scale;
+                            row_ld[u] = (sum_diff * inv_low).to_array();
+                            row_ls[u] = (sum_spec * inv_low).to_array();
+                        }
+                    }
+                    band_hd[row_off + x_t] = (sum_diff * inv_high).to_array();
+                    band_hs[row_off + x_t] = (sum_spec * inv_high).to_array();
+                }
             }
-        }
-    }
+        });
     buf
 }
 

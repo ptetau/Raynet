@@ -113,14 +113,21 @@ pub fn extract_gbuffers(
     let prev_snap = &window.snapshots[0];
     let curr_snap = &window.snapshots[4];
 
-    let rows: Vec<usize> = (0..height_t).collect();
-    let row_results: Vec<Vec<(f32, [f32; 3], [f32; 3], [f32; 3], u32, [f32; 2], [f32; 4], u16)>> = rows
-        .par_iter()
-        .map(|&y| {
-            let mut row_out = Vec::with_capacity(width_t);
+    depth_raw
+        .par_chunks_mut(width_t)
+        .zip(buf.albedo_diff.par_chunks_mut(width_t))
+        .zip(buf.spec_f0.par_chunks_mut(width_t))
+        .zip(buf.normal_oct_rough.par_chunks_mut(width_t))
+        .zip(buf.material_entity_id.par_chunks_mut(width_t))
+        .zip(buf.mv_backward.par_chunks_mut(width_t))
+        .zip(buf.mv_forward.par_chunks_mut(width_t))
+        .zip(buf.mv_virtual_spec_conf.par_chunks_mut(width_t))
+        .zip(buf.disocclusion_flags_mask.par_chunks_mut(width_t))
+        .enumerate()
+        .for_each(|(y, ((((((((r_depth, r_alb), r_f0), r_nr), r_id), r_mvb), r_mvf), r_mvs), r_dis))| {
+            let y_jit = (y as f32) + 0.5 + jitter[1];
             for x in 0..width_t {
                 let x_jit = (x as f32) + 0.5 + jitter[0];
-                let y_jit = (y as f32) + 0.5 + jitter[1];
                 let (ro, rd) = camera_ray_at_target_px(cam_curr.inv_view_proj, cam_curr.pos_world, x_jit, y_jit, w_f, h_f);
                 if let Some(hit) = bvh.trace_closest(bodies, Some(window), tau_ref, ro, rd, cam_curr.far_z) {
                     let b = &bodies[hit.body_idx];
@@ -234,90 +241,79 @@ pub fn extract_gbuffers(
                     }
                     let mask_u16 = ((disocc_conf as u16) << 8) | ((b.material.flags & 0xFF) as u16);
 
-                    row_out.push((
-                        hit.t,
-                        albedo.to_array(),
-                        b.material.spec_f0.to_array(),
-                        norm_rough,
-                        packed_id,
-                        mv_back,
-                        mv_spec,
-                        mask_u16,
-                    ));
+                    r_depth[x] = hit.t;
+                    r_alb[x] = albedo.to_array();
+                    r_f0[x] = b.material.spec_f0.to_array();
+                    r_nr[x] = norm_rough;
+                    r_id[x] = packed_id;
+                    r_mvb[x] = mv_back;
+                    r_mvf[x] = [-mv_back[0], -mv_back[1]];
+                    r_mvs[x] = mv_spec;
+                    r_dis[x] = mask_u16;
                 } else {
-                    row_out.push((
-                        cam_curr.far_z,
-                        [0.0; 3],
-                        [0.0; 3],
-                        [0.0, 1.0, 1.0],
-                        0,
-                        [0.0, 0.0],
-                        [0.0, 0.0, 0.0, 0.0],
-                        0,
-                    ));
+                    r_depth[x] = cam_curr.far_z;
+                    r_alb[x] = [0.0; 3];
+                    r_f0[x] = [0.0; 3];
+                    r_nr[x] = [0.0, 1.0, 1.0];
+                    r_id[x] = 0;
+                    r_mvb[x] = [0.0, 0.0];
+                    r_mvf[x] = [0.0, 0.0];
+                    r_mvs[x] = [0.0, 0.0, 0.0, 0.0];
+                    r_dis[x] = 0;
                 }
             }
-            row_out
-        })
-        .collect();
+        });
 
-    for (y, row) in row_results.into_iter().enumerate() {
-        for (x, item) in row.into_iter().enumerate() {
-            let idx = y * width_t + x;
-            depth_raw[idx] = item.0;
-            buf.albedo_diff[idx] = item.1;
-            buf.spec_f0[idx] = item.2;
-            buf.normal_oct_rough[idx] = item.3;
-            buf.material_entity_id[idx] = item.4;
-            buf.mv_backward[idx] = item.5;
-            buf.mv_forward[idx] = [-item.5[0], -item.5[1]];
-            buf.mv_virtual_spec_conf[idx] = item.6;
-            buf.disocclusion_flags_mask[idx] = item.7;
-        }
-    }
+    // Row-parallel screen-space depth derivatives dz/dx, dz/dy + 4-tap reflector-footprint silhouette guard
+    let mat_ids = &buf.material_entity_id;
+    let mvb_ref = &buf.mv_backward;
+    buf.depth_linear_grad
+        .par_chunks_mut(width_t)
+        .zip(buf.mv_virtual_spec_conf.par_chunks_mut(width_t))
+        .enumerate()
+        .for_each(|(y, (r_grad, r_mvs))| {
+            let row_off = y * width_t;
+            let yd_off = (y + 1).min(height_t - 1) * width_t;
+            let yu_off = y.saturating_sub(1) * width_t;
+            for x in 0..width_t {
+                let idx = row_off + x;
+                let xr = (x + 1).min(width_t - 1);
+                let xl = x.saturating_sub(1);
+                let dzdx = 0.5 * (depth_raw[row_off + xr] - depth_raw[row_off + xl]);
+                let dzdy = 0.5 * (depth_raw[yd_off + x] - depth_raw[yu_off + x]);
+                r_grad[x] = [depth_raw[idx], dzdx, dzdy];
 
-    // Screen-space depth derivatives dz/dx, dz/dy + 4-tap reflector-footprint silhouette guard
-    for y in 0..height_t {
-        for x in 0..width_t {
-            let idx = y * width_t + x;
-            let xr = (x + 1).min(width_t - 1);
-            let xl = x.saturating_sub(1);
-            let yd = (y + 1).min(height_t - 1);
-            let yu = y.saturating_sub(1);
-            let dzdx = 0.5 * (depth_raw[y * width_t + xr] - depth_raw[y * width_t + xl]);
-            let dzdy = 0.5 * (depth_raw[yd * width_t + x] - depth_raw[yu * width_t + x]);
-            buf.depth_linear_grad[idx] = [depth_raw[idx], dzdx, dzdy];
-
-            let c_sp = buf.mv_virtual_spec_conf[idx][2];
-            if c_sp > 0.01 {
-                let dmv_x = buf.mv_virtual_spec_conf[idx][0] - buf.mv_backward[idx][0];
-                let dmv_y = buf.mv_virtual_spec_conf[idx][1] - buf.mv_backward[idx][1];
-                let sx = (x as f32) + dmv_x;
-                let sy = (y as f32) + dmv_y;
-                let eid_self = buf.material_entity_id[idx] >> 12;
-                let x0 = libm::floorf(sx) as isize;
-                let y0 = libm::floorf(sy) as isize;
-                let mut same_reflector = true;
-                for oy in 0..=1isize {
-                    for ox in 0..=1isize {
-                        let nx = x0 + ox;
-                        let ny = y0 + oy;
-                        if nx < 0 || nx >= width_t as isize || ny < 0 || ny >= height_t as isize {
-                            same_reflector = false;
-                        } else {
-                            let n_eid = buf.material_entity_id[(ny as usize) * width_t + (nx as usize)] >> 12;
-                            if n_eid != eid_self {
+                let c_sp = r_mvs[x][2];
+                if c_sp > 0.01 {
+                    let mv_b = mvb_ref[idx];
+                    let dmv_x = r_mvs[x][0] - mv_b[0];
+                    let dmv_y = r_mvs[x][1] - mv_b[1];
+                    let sx = (x as f32) + dmv_x;
+                    let sy = (y as f32) + dmv_y;
+                    let eid_self = mat_ids[idx] >> 12;
+                    let x0 = libm::floorf(sx) as isize;
+                    let y0 = libm::floorf(sy) as isize;
+                    let mut same_reflector = true;
+                    for oy in 0..=1isize {
+                        for ox in 0..=1isize {
+                            let nx = x0 + ox;
+                            let ny = y0 + oy;
+                            if nx < 0 || nx >= width_t as isize || ny < 0 || ny >= height_t as isize {
                                 same_reflector = false;
+                            } else {
+                                let n_eid = mat_ids[(ny as usize) * width_t + (nx as usize)] >> 12;
+                                if n_eid != eid_self {
+                                    same_reflector = false;
+                                }
                             }
                         }
                     }
-                }
-                if !same_reflector {
-                    buf.mv_virtual_spec_conf[idx][0] = buf.mv_backward[idx][0];
-                    buf.mv_virtual_spec_conf[idx][1] = buf.mv_backward[idx][1];
-                    buf.mv_virtual_spec_conf[idx][2] = 0.0;
+                    if !same_reflector {
+                        r_mvs[x][0] = mv_b[0];
+                        r_mvs[x][1] = mv_b[1];
+                        r_mvs[x][2] = 0.0;
+                    }
                 }
             }
-        }
-    }
+        });
 }
