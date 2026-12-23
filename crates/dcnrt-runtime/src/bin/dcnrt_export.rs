@@ -2,12 +2,15 @@
 
 use dcnrt_pack::{build_manifest_v02, write_shard_file, ShardClip, ShardFrame};
 use dcnrt_ray::{render_offline_coupled, RenderConfig};
+use dcnrt_runtime::{init_rayon_pool, ThreadMode};
 use dcnrt_sim::kernel::CameraState;
 use dcnrt_sim::{build_scene, InputEvent, SceneId, SubstepWindow, SUBSTEPS_PER_FRAME};
 use dcnrt_math::Vec3;
 use libm::{cosf, sinf};
 
 fn main() {
+    let topo = init_rayon_pool(ThreadMode::AllCores);
+    println!("Topology: {}", topo.summary());
     let out_dir = std::path::Path::new("/home/antigravity/data/shards");
     std::fs::create_dir_all(out_dir).expect("create shard dir");
 

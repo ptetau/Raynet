@@ -1,0 +1,10 @@
+# Cargo configuration for targeting AMD Ryzen 9 7950X3D (Zen 4 / AVX-512 / 96 MB 3D V-Cache CCD0).
+# Build on a 7950X3D (or cross-compile with `--target x86_64-unknown-linux-gnu`) using:
+#   RUSTFLAGS="-C target-cpu=znver4" cargo build --release --workspace --target x86_64-unknown-linux-gnu
+# Note: strict IEEE-754 determinism is preserved (no fast-math in dcnrt-sim).
+
+[alias]
+build-7950x3d = "build --release --workspace"
+test-7950x3d = "test --release --workspace"
+render-7950x3d = "run --release --bin dcnrt_render_hd"
+export-7950x3d = "run --release --bin dcnrt_export"

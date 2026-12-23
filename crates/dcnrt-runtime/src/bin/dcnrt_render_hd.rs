@@ -3,12 +3,14 @@
 use dcnrt_math::Vec3;
 use dcnrt_pack::{agx_tonemap_rgb, build_manifest_v02, save_hdr_png, save_srgb_png};
 use dcnrt_ray::{render_online_low, RenderConfig};
-use dcnrt_runtime::{ReconstructorWeights, RuntimeHistory, RuntimeReconstructor};
+use dcnrt_runtime::{init_rayon_pool, ReconstructorWeights, RuntimeHistory, RuntimeReconstructor, ThreadMode};
 use dcnrt_sim::kernel::CameraState;
 use dcnrt_sim::{build_scene, InputEvent, SceneId, SubstepWindow, SUBSTEPS_PER_FRAME};
 use std::path::Path;
 
 fn main() {
+    let topo = init_rayon_pool(ThreadMode::VCachePhysical);
+    println!("Topology: {}", topo.summary());
     let weights_path = Path::new("/home/antigravity/models/reconstructor_v02.bin");
     let weights = if weights_path.exists() {
         ReconstructorWeights::load_bin(weights_path).expect("load trained weights")
