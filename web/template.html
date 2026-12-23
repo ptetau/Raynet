@@ -1,0 +1,2373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DCNRT v0.2 — Real-Time HD Deterministic Neural Ray-Tracing Studio</title>
+  <meta name="description" content="Real-time 1080p/1440p WebGL2 coupled path tracer and PyTorch neural reconstructor driven by deterministic 240 Hz Rust WASM physics." />
+  <style>
+    :root {
+      --bg: #0c0e12;
+      --panel: #13161c;
+      --panel-elev: #191d25;
+      --border: #262c38;
+      --text: #e6e9ef;
+      --muted: #8a94a6;
+      --accent: #38bdf8;
+      --accent-dim: #1d4e68;
+      --amber: #f59e0b;
+      --ok: #22c55e;
+      --warn: #ef4444;
+      --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.4;
+      min-height: 100vh;
+    }
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text);
+    }
+    .brand span {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .scene-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--panel-elev);
+      color: var(--text);
+      padding: 6px 11px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+      white-space: nowrap;
+    }
+    .btn:hover { background: #222834; border-color: #384152; }
+    .btn.active {
+      background: var(--accent-dim);
+      border-color: var(--accent);
+      color: #f0f9ff;
+    }
+    .btn.warn {
+      border-color: #78350f;
+      background: #2b1a0c;
+      color: #fcd34d;
+    }
+    .btn.warn:hover { background: #3b230f; }
+    .telemetry-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+    .telemetry-strip strong { color: var(--text); font-weight: 600; }
+    .telemetry-strip .val-ok { color: var(--ok); }
+    .telemetry-strip .val-amber { color: var(--amber); }
+
+    main.workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 310px;
+      flex: 1;
+      min-height: 0;
+    }
+    @media (max-width: 1020px) {
+      main.workspace {
+        grid-template-columns: 1fr;
+      }
+    }
+    .viewport-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #07080b;
+      overflow: hidden;
+      min-height: 360px;
+    }
+    canvas#hdCanvas {
+      width: 100%;
+      height: 100%;
+      max-height: calc(100vh - 52px);
+      object-fit: contain;
+      display: block;
+      cursor: grab;
+      user-select: none;
+    }
+    canvas#hdCanvas.poke-mode { cursor: crosshair; }
+    canvas#hdCanvas:active { cursor: grabbing; }
+
+    .curtain-bar {
+      position: absolute;
+      top: 10px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+      gap: 8px;
+    }
+    .curtain-tag {
+      pointer-events: auto;
+      background: rgba(12, 14, 18, 0.84);
+      border: 1px solid var(--border);
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .curtain-tag select {
+      background: var(--panel-elev);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .curtain-handle {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: rgba(230, 233, 239, 0.72);
+      pointer-events: none;
+    }
+    .curtain-knob {
+      position: absolute;
+      top: 50%;
+      left: -13px;
+      width: 28px;
+      height: 28px;
+      margin-top: -14px;
+      border-radius: 50%;
+      background: var(--panel);
+      border: 1px solid var(--text);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      pointer-events: auto;
+      cursor: ew-resize;
+    }
+    .hint-bar {
+      position: absolute;
+      bottom: 10px;
+      left: 12px;
+      background: rgba(12, 14, 18, 0.82);
+      border: 1px solid var(--border);
+      padding: 4px 9px;
+      border-radius: 4px;
+      font-size: 11px;
+      color: var(--muted);
+      pointer-events: none;
+    }
+    .error-banner {
+      position: absolute;
+      inset: 20px;
+      background: rgba(30, 12, 14, 0.95);
+      border: 1px solid var(--warn);
+      border-radius: 6px;
+      padding: 16px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #fecaca;
+      display: none;
+      overflow: auto;
+      z-index: 20;
+    }
+
+    aside.controls {
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      padding: 12px 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    @media (max-width: 1020px) {
+      aside.controls { border-left: none; border-top: 1px solid var(--border); }
+    }
+    .ctrl-section {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ctrl-section:last-child { border-bottom: none; }
+    .ctrl-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin: 0;
+    }
+    .ctrl-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ctrl-row label {
+      font-size: 12px;
+      color: var(--text);
+    }
+    .ctrl-row select, .ctrl-row input[type="range"] {
+      accent-color: var(--accent);
+    }
+    .ctrl-row select {
+      background: var(--panel-elev);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .val-readout {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+      min-width: 44px;
+      text-align: right;
+    }
+    .btn-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    pre#manifestBox {
+      margin: 0;
+      padding: 8px;
+      background: #090b0f;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      line-height: 1.35;
+      color: #a5b4c8;
+      max-height: 190px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1>DCNRT v0.2 Studio</h1>
+        <span>Rust WASM 240 Hz + WebGL2 Coupled Path Tracer + PyTorch Reconstructor</span>
+      </div>
+      <div class="scene-tabs" role="tablist">
+        <button id="btnScene1" class="btn active" data-scene="1">Scene 1: Juggling</button>
+        <button id="btnScene2" class="btn" data-scene="2">Scene 2: Rube Contraption</button>
+        <button id="btnScene3" class="btn" data-scene="3">Scene 3: Hybrid Arena</button>
+        <button id="btnHoldout" class="btn" title="Toggle Zero-Shot Hold-Out Layout">Hold-Out: OFF</button>
+      </div>
+      <div class="telemetry-strip">
+        <span>Res <strong id="telRes">1920x1080</strong></span>
+        <span>FPS <strong id="telFps" class="val-ok">--</strong></span>
+        <span>Frame <strong id="telMs">-- ms</strong></span>
+        <span>Tick <strong id="telTick">0</strong></span>
+        <span>StepScore <strong id="telStep" class="val-amber">0.00</strong></span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <div class="viewport-wrap" id="viewportWrap">
+        <canvas id="hdCanvas" width="1920" height="1080"></canvas>
+        <div class="curtain-bar">
+          <div class="curtain-tag">
+            <span>L:</span>
+            <select id="selLeftMode" aria-label="Left split mode">
+              <option value="0" selected>Raw Internal Low-SPP</option>
+              <option value="1">1080p Neural Reconstructed</option>
+              <option value="2">High-SPP Reference (Accum)</option>
+              <option value="3">Split Diffuse / Specular</option>
+              <option value="4">Pose-Pair mv_backward</option>
+              <option value="5">Paraxial mv_virtual_spec</option>
+              <option value="6">Albedo + Normals</option>
+              <option value="7">Disocclusion + Fallback Mask</option>
+            </select>
+          </div>
+          <div class="curtain-tag">
+            <span>R:</span>
+            <select id="selRightMode" aria-label="Right split mode">
+              <option value="1" selected>1080p Neural Reconstructed</option>
+              <option value="0">Raw Internal Low-SPP</option>
+              <option value="2">High-SPP Reference (Accum)</option>
+              <option value="3">Split Diffuse / Specular</option>
+              <option value="4">Pose-Pair mv_backward</option>
+              <option value="5">Paraxial mv_virtual_spec</option>
+              <option value="6">Albedo + Normals</option>
+              <option value="7">Disocclusion + Fallback Mask</option>
+            </select>
+          </div>
+        </div>
+        <div class="curtain-handle" id="curtainHandle" style="left: 50%;">
+          <div class="curtain-knob" id="curtainKnob" title="Drag to compare">&lt;|&gt;</div>
+        </div>
+        <div class="hint-bar">
+          Drag to orbit · Scroll to zoom · Shift+Click (or Poke Mode) to strike rigid body · Move cursor in Scene 3 for spotlight
+        </div>
+        <div class="error-banner" id="errorBanner"></div>
+      </div>
+
+      <aside class="controls">
+        <div class="ctrl-section">
+          <h2 class="ctrl-title">Display &amp; Coupling</h2>
+          <div class="ctrl-row">
+            <label for="selRes">Target Resolution</label>
+            <select id="selRes">
+              <option value="1920x1080" selected>1920x1080 (Full HD)</option>
+              <option value="2560x1440">2560x1440 (QHD)</option>
+              <option value="1280x720">1280x720 (HD 720p)</option>
+              <option value="640x360">640x360 (Software Safe)</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <label for="rngSpp">Low SPP Prefix</label>
+            <input id="rngSpp" type="range" min="1" max="4" step="1" value="2" />
+            <span id="valSpp" class="val-readout">2 spp</span>
+          </div>
+          <div class="ctrl-row">
+            <label for="rngShutter">Shutter Blur</label>
+            <input id="rngShutter" type="range" min="0" max="0.75" step="0.05" value="0.0" />
+            <span id="valShutter" class="val-readout">0.00</span>
+          </div>
+          <div class="ctrl-row">
+            <label for="rngSplit">Split Curtain</label>
+            <input id="rngSplit" type="range" min="0" max="1" step="0.01" value="0.45" />
+            <span id="valSplit" class="val-readout">45%</span>
+          </div>
+        </div>
+
+        <div class="ctrl-section">
+          <h2 class="ctrl-title">240 Hz Sim &amp; Chaos Controls</h2>
+          <div class="btn-grid">
+            <button id="btnPause" class="btn">Pause</button>
+            <button id="btnPokeMode" class="btn">Poke Mode: OFF</button>
+            <button id="btnShutter" class="btn warn">Trip Shutter</button>
+            <button id="btnSpawn" class="btn">Spawn Ball</button>
+            <button id="btnWhip" class="btn">Camera Whip</button>
+            <button id="btnReset" class="btn">Reset Scene</button>
+          </div>
+          <div class="ctrl-row">
+            <label for="rngGravity">Gravity</label>
+            <input id="rngGravity" type="range" min="0.3" max="2.0" step="0.05" value="1.0" />
+            <span id="valGravity" class="val-readout">1.00 g</span>
+          </div>
+          <div class="ctrl-row">
+            <label for="rngScrub">Scrub History</label>
+            <input id="rngScrub" type="range" min="0" max="180" step="1" value="0" />
+            <span id="valScrub" class="val-readout">live</span>
+          </div>
+        </div>
+
+        <div class="ctrl-section">
+          <h2 class="ctrl-title">Pipeline Instrumentation</h2>
+          <div class="telemetry-strip" style="gap:6px 14px;">
+            <span>WASM <strong id="telWasm">OK</strong></span>
+            <span>Phase <strong id="telPhase">[0,0]</strong></span>
+            <span>Gong <strong id="telGong">false</strong></span>
+            <span>Shutter <strong id="telShut">open</strong></span>
+          </div>
+          <button id="btnFullscreen" class="btn">Toggle Fullscreen</button>
+        </div>
+
+        <div class="ctrl-section">
+          <h2 class="ctrl-title">frame_manifest.json (v0.2)</h2>
+          <pre id="manifestBox">{}</pre>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+  (() => {
+    "use strict";
+
+    // Embedded by scripts/assemble_web.py (gzipped + base64)
+    const WASM_GZ_B64 = "__DCNRT_WASM_GZ_B64__";
+    const WEIGHTS_GZ_B64 = "__DCNRT_WEIGHTS_GZ_B64__";
+
+    const canvas = document.getElementById("hdCanvas");
+    const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
+    const errBox = document.getElementById("errorBanner");
+
+    function failFatal(msg) {
+      errBox.style.display = "block";
+      errBox.textContent = "DCNRT Studio Initialization Error:\n" + msg;
+      throw new Error(msg);
+    }
+
+    if (!gl) failFatal("WebGL2 is not available in this browser.");
+    const extFloat = gl.getExtension("EXT_color_buffer_float");
+    if (!extFloat) failFatal("WebGL2 extension EXT_color_buffer_float is required for RGBA16F/RGBA32F targets.");
+    gl.getExtension("OES_texture_float_linear");
+
+    // Compile & Link helpers (strict #version 300 es at byte 0!)
+    function compileShader(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(sh);
+        failFatal("Shader compile failed:\n" + log + "\n\n" + src.split("\n").slice(0, 30).join("\n"));
+      }
+      return sh;
+    }
+
+    function createProgram(vsSrc, fsSrc) {
+      const p = gl.createProgram();
+      gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        failFatal("Program link failed:\n" + gl.getProgramInfoLog(p));
+      }
+      return p;
+    }
+
+    const FS_QUAD_VS = `#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+  vec2 pos = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);
+  vUv = pos * 0.5 + 0.5;
+  gl_Position = vec4(pos, 0.0, 1.0);
+}`;
+
+    // Shared GLSL Scene + Material + Philox-4x32-10 library (matching Rust dcnrt-math/dcnrt-ray!)
+    const GLSL_COMMON = `
+precision highp float;
+precision highp int;
+
+uniform sampler2D uSceneTex;
+uniform sampler2D uWeightsTex;
+
+#define PI 3.14159265359
+#define FLAG_TRANSMISSIVE 1
+#define FLAG_CONDUCTOR 2
+#define FLAG_SSS 4
+#define FLAG_NEWLY_SPAWNED 8
+
+#define PAT_SOLID 0
+#define PAT_FLOOR_GRID 1
+#define PAT_CERAMIC 2
+#define PAT_DOMINO 3
+#define PAT_HYBRID_DECK 4
+
+uvec2 umul32_hi_lo(uint a, uint b) {
+  uint a0 = a & 0xFFFFu;
+  uint a1 = a >> 16u;
+  uint b0 = b & 0xFFFFu;
+  uint b1 = b >> 16u;
+  uint p00 = a0 * b0;
+  uint p01 = a0 * b1;
+  uint p10 = a1 * b0;
+  uint p11 = a1 * b1;
+  uint mid = (p00 >> 16u) + (p01 & 0xFFFFu) + (p10 & 0xFFFFu);
+  uint lo = (p00 & 0xFFFFu) | ((mid & 0xFFFFu) << 16u);
+  uint hi = p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u);
+  return uvec2(hi, lo);
+}
+
+vec4 philox4x32_10(uint frameIdx, uint pixLin, uint sampleIdx, uint bounce, uint dimTag, uvec2 seedKey) {
+  uvec4 ctr = uvec4(frameIdx, pixLin, sampleIdx, (bounce << 8u) | (dimTag & 0xFFu));
+  uvec2 key = seedKey;
+  for (int r = 0; r < 10; ++r) {
+    uvec2 m0 = umul32_hi_lo(0xD2511F53u, ctr.x);
+    uvec2 m1 = umul32_hi_lo(0xCD9E8D57u, ctr.z);
+    ctr = uvec4(m1.x ^ ctr.y ^ key.x, m1.y, m0.x ^ ctr.w ^ key.y, m0.y);
+    key.x += 0x9E3779B9u;
+    key.y += 0xBB67AE85u;
+  }
+  const float INV24 = 1.0 / 16777216.0;
+  return vec4(float(ctr.x >> 8u) * INV24, float(ctr.y >> 8u) * INV24, float(ctr.z >> 8u) * INV24, float(ctr.w >> 8u) * INV24);
+}
+
+vec3 quatRotate(vec4 q, vec3 v) {
+  vec3 t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+
+vec3 quatInvRotate(vec4 q, vec3 v) {
+  return quatRotate(vec4(-q.xyz, q.w), v);
+}
+
+vec4 quatSlerp(vec4 a, vec4 b, float t) {
+  float d = dot(a, b);
+  if (d < 0.0) { b = -b; d = -d; }
+  d = clamp(d, 0.0, 1.0);
+  if (d > 0.9995) return normalize(mix(a, b, t));
+  float th0 = acos(d);
+  float th = th0 * t;
+  float st = sin(th);
+  float st0 = sin(th0);
+  return normalize(a * (cos(th) - d * st / st0) + b * (st / st0));
+}
+
+vec2 octEncode(vec3 n) {
+  float l1 = abs(n.x) + abs(n.y) + abs(n.z);
+  vec2 o = l1 > 1e-8 ? n.xy / l1 : vec2(0.0);
+  if (n.z < 0.0) {
+    o = vec2((1.0 - abs(o.y)) * (o.x >= 0.0 ? 1.0 : -1.0), (1.0 - abs(o.x)) * (o.y >= 0.0 ? 1.0 : -1.0));
+  }
+  return o;
+}
+
+vec3 octDecode(vec2 o) {
+  vec3 n = vec3(o.x, o.y, 1.0 - abs(o.x) - abs(o.y));
+  if (n.z < 0.0) {
+    n.xy = vec2((1.0 - abs(n.y)) * (n.x >= 0.0 ? 1.0 : -1.0), (1.0 - abs(n.x)) * (n.y >= 0.0 ? 1.0 : -1.0));
+  }
+  return normalize(n);
+}
+
+vec3 fEnvApprox(vec3 f0, float rough, float ndv) {
+  float r = clamp(rough, 0.02, 1.0);
+  vec4 r0 = vec4(-1.0, -0.0275, -0.572, 0.022) * r + vec4(1.0, 0.0425, 1.04, -0.04);
+  float a004 = min(r0.x * r0.x, exp2(-9.28 * clamp(ndv, 0.0, 1.0))) * r0.x + r0.y;
+  vec2 ab = vec2(-1.04, 1.04) * a004 + r0.zw;
+  return clamp(f0 * clamp(ab.x, 0.0, 1.0) + clamp(ab.y, 0.0, 1.0), 0.0, 1.0);
+}
+
+void computeDemodDivisors(vec3 alb, vec3 f0, float rough, float ndv, int flags, float mbGate, out vec3 dDiff, out vec3 dSpec) {
+  float sssW = (flags & FLAG_SSS) != 0 ? 0.65 : 0.0;
+  vec3 baseD = mix(alb, vec3(0.5), sssW) + vec3(0.04);
+  vec3 baseS = (flags & FLAG_TRANSMISSIVE) != 0 ? vec3(1.0) : max(fEnvApprox(f0, rough, ndv), vec3(0.04));
+  dDiff = mix(baseD, vec3(1.0), clamp(mbGate, 0.0, 1.0));
+  dSpec = mix(baseS, vec3(1.0), clamp(mbGate, 0.0, 1.0));
+}
+
+mat4 readMat4(int colStart, int row) {
+  return mat4(
+    texelFetch(uSceneTex, ivec2(colStart + 0, row), 0),
+    texelFetch(uSceneTex, ivec2(colStart + 1, row), 0),
+    texelFetch(uSceneTex, ivec2(colStart + 2, row), 0),
+    texelFetch(uSceneTex, ivec2(colStart + 3, row), 0)
+  );
+}
+
+struct HitInfo {
+  float t;
+  vec3 n;
+  vec3 hw;
+  vec3 hl;
+  int bodySlot;
+  int entityId;
+  vec3 albedo;
+  float rough;
+  vec3 specF0;
+  float ior;
+  int flags;
+  int pattern;
+  float kappa;
+};
+
+bool aabbHit(vec3 bmin, vec3 bmax, vec3 ro, vec3 invRd, float tmax) {
+  vec3 t0 = (bmin - ro) * invRd;
+  vec3 t1 = (bmax - ro) * invRd;
+  vec3 tmin = min(t0, t1);
+  vec3 tmaxV = max(t0, t1);
+  float tn = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
+  float tf = min(min(tmaxV.x, tmaxV.y), min(tmaxV.z, tmax));
+  return tn <= tf;
+}
+
+bool intersectShape(int shapeCode, vec3 he, float rad, vec3 roL, vec3 rdL, out float outT, out vec3 outNL) {
+  outT = 1e9;
+  outNL = vec3(0.0, 1.0, 0.0);
+  if (shapeCode == 0) {
+    float b = dot(roL, rdL);
+    float c = dot(roL, roL) - rad * rad;
+    float disc = b * b - c;
+    if (disc < 0.0) return false;
+    float sq = sqrt(disc);
+    float t = -b - sq;
+    if (t <= 1e-4) t = -b + sq;
+    if (t <= 1e-4) return false;
+    outT = t;
+    outNL = normalize(roL + rdL * t);
+    return true;
+  } else if (shapeCode == 1) {
+    vec3 inv = 1.0 / (abs(rdL) + vec3(1e-8)) * sign(rdL + vec3(1e-12));
+    vec3 t0 = (-he - roL) * inv;
+    vec3 t1 = (he - roL) * inv;
+    vec3 tmin = min(t0, t1);
+    vec3 tmaxV = max(t0, t1);
+    float tn = max(max(tmin.x, tmin.y), tmin.z);
+    float tf = min(min(tmaxV.x, tmaxV.y), tmaxV.z);
+    if (tn > tf || tf <= 1e-4) return false;
+    float t = tn > 1e-4 ? tn : tf;
+    vec3 p = roL + rdL * t;
+    vec3 d = abs(abs(p) - he);
+    if (d.x <= d.y && d.x <= d.z) outNL = vec3(p.x >= 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+    else if (d.y <= d.z) outNL = vec3(0.0, p.y >= 0.0 ? 1.0 : -1.0, 0.0);
+    else outNL = vec3(0.0, 0.0, p.z >= 0.0 ? 1.0 : -1.0);
+    outT = t;
+    return true;
+  } else {
+    float hh = he.y;
+    float a = rdL.x * rdL.x + rdL.z * rdL.z;
+    float bc = roL.x * rdL.x + roL.z * rdL.z;
+    float cc = roL.x * roL.x + roL.z * roL.z - rad * rad;
+    float bt = 1e9;
+    vec3 bn = vec3(0.0, 1.0, 0.0);
+    if (a > 1e-8) {
+      float disc = bc * bc - a * cc;
+      if (disc >= 0.0) {
+        float sq = sqrt(disc);
+        float c0 = (-bc - sq) / a;
+        float c1 = (-bc + sq) / a;
+        if (c0 > 1e-4 && c0 < bt) {
+          float y = roL.y + rdL.y * c0;
+          if (abs(y) <= hh) { bt = c0; bn = normalize(vec3(roL.x + rdL.x * c0, 0.0, roL.z + rdL.z * c0)); }
+        }
+        if (c1 > 1e-4 && c1 < bt) {
+          float y = roL.y + rdL.y * c1;
+          if (abs(y) <= hh) { bt = c1; bn = normalize(vec3(roL.x + rdL.x * c1, 0.0, roL.z + rdL.z * c1)); }
+        }
+      }
+    }
+    if (abs(rdL.y) > 1e-6) {
+      for (int s = -1; s <= 1; s += 2) {
+        float tc = (float(s) * hh - roL.y) / rdL.y;
+        if (tc > 1e-4 && tc < bt) {
+          vec2 xz = roL.xz + rdL.xz * tc;
+          if (dot(xz, xz) <= rad * rad) {
+            bt = tc; bn = vec3(0.0, float(s), 0.0);
+          }
+        }
+      }
+    }
+    if (bt < 1e8) { outT = bt; outNL = bn; return true; }
+    return false;
+  }
+}
+
+vec3 evalPatternAlbedo(int pat, vec3 baseAlb, vec3 hl, vec3 hw, int eid) {
+  if (pat == PAT_FLOOR_GRID) {
+    float gx = floor(hw.x * 2.0);
+    float gz = floor(hw.z * 2.0);
+    bool chk = ((int(gx) + int(gz)) & 1) == 0;
+    float fx = abs(hw.x * 2.0 - floor(hw.x * 2.0 + 0.5));
+    float fz = abs(hw.z * 2.0 - floor(hw.z * 2.0 + 0.5));
+    float sx = abs(hw.x * 10.0 - floor(hw.x * 10.0 + 0.5));
+    float sz = abs(hw.z * 10.0 - floor(hw.z * 10.0 + 0.5));
+    if (fx < 0.024 || fz < 0.024) return vec3(0.14, 0.15, 0.17);
+    if (sx < 0.035 || sz < 0.035) return vec3(0.46, 0.47, 0.48);
+    return chk ? baseAlb : baseAlb * 0.80;
+  } else if (pat == PAT_HYBRID_DECK) {
+    float gx = floor(hw.x * 2.5);
+    float gz = floor(hw.z * 2.5);
+    bool chk = ((int(gx) + int(gz)) & 1) == 0;
+    float fx = abs(hw.x * 2.5 - floor(hw.x * 2.5 + 0.5));
+    float fz = abs(hw.z * 2.5 - floor(hw.z * 2.5 + 0.5));
+    if (fx < 0.03 || fz < 0.03) return vec3(0.12, 0.18, 0.20);
+    return chk ? baseAlb : baseAlb * 0.72;
+  } else if (pat == PAT_CERAMIC) {
+    vec3 p = normalize(hl);
+    float phi = atan(p.z, p.x);
+    float th = acos(clamp(p.y, -1.0, 1.0));
+    if (sin(phi * 4.0 + th * 5.0) > 0.15) return vec3(0.10, 0.28, 0.68);
+    if (cos(th * 10.0) > 0.65) return vec3(0.86, 0.34, 0.14);
+    return baseAlb;
+  } else if (pat == PAT_DOMINO) {
+    float ny = clamp(hl.y / 0.06, -1.0, 1.0);
+    float nz = clamp(hl.z / 0.028, -1.0, 1.0);
+    if (abs(ny) < 0.06) return vec3(0.10, 0.08, 0.07);
+    int pip = (eid % 5) + 1;
+    float py = abs(ny) - 0.5;
+    float d0 = length(vec2(py, nz));
+    float d1 = length(vec2(py - 0.24, nz - 0.35));
+    float d2 = length(vec2(py + 0.24, nz + 0.35));
+    bool hitPip = (pip == 1 && d0 < 0.16) || (pip == 2 && (d1 < 0.14 || d2 < 0.14)) ||
+      (pip == 3 && (d0 < 0.13 || d1 < 0.13 || d2 < 0.13)) ||
+      (pip >= 4 && (d1 < 0.13 || d2 < 0.13 || length(vec2(py - 0.24, nz + 0.35)) < 0.13));
+    if (hitPip && abs(hl.x) > 0.008) return vec3(0.08, 0.07, 0.07);
+    return baseAlb;
+  }
+  return baseAlb;
+}
+
+bool traceScene(vec3 ro, vec3 rd, float tmax, float tauNorm, bool ignoreTransmissive, out HitInfo best) {
+  best.t = tmax;
+  best.bodySlot = -1;
+  vec3 invRd = 1.0 / (abs(rd) + vec3(1e-8)) * sign(rd + vec3(1e-12));
+  bool found = false;
+
+  for (int c = 0; c < 12; ++c) {
+    vec4 cMin = texelFetch(uSceneTex, ivec2(c * 2, 2), 0);
+    vec4 cMax = texelFetch(uSceneTex, ivec2(c * 2 + 1, 2), 0);
+    int startIdx = int(cMin.w + 0.5);
+    int endIdx = int(cMax.w + 0.5);
+    if (endIdx <= startIdx) continue;
+    // Expand cluster box slightly if shutter interpolation active
+    vec3 pad = vec3(tauNorm < 0.999 ? 0.15 : 0.0);
+    if (!aabbHit(cMin.xyz - pad, cMax.xyz + pad, ro, invRd, best.t)) continue;
+
+    for (int b = startIdx; b < endIdx; ++b) {
+      int row = 4 + (b >> 3);
+      int col = (b & 7) * 8;
+      vec4 t7 = texelFetch(uSceneTex, ivec2(col + 7, row), 0);
+      int flags = int(t7.x + 0.5);
+      if (ignoreTransmissive && (flags & FLAG_TRANSMISSIVE) != 0) continue;
+
+      vec4 t0 = texelFetch(uSceneTex, ivec2(col + 0, row), 0);
+      vec4 t1 = texelFetch(uSceneTex, ivec2(col + 1, row), 0);
+      vec4 t2 = texelFetch(uSceneTex, ivec2(col + 2, row), 0);
+      vec4 t3 = texelFetch(uSceneTex, ivec2(col + 3, row), 0);
+      vec4 t4 = texelFetch(uSceneTex, ivec2(col + 4, row), 0);
+
+      vec3 pos = tauNorm < 0.999 && t7.w > 0.5 ? mix(t2.xyz, t0.xyz, tauNorm) : t0.xyz;
+      vec4 rot = tauNorm < 0.999 && t7.w > 0.5 ? quatSlerp(t3, t1, tauNorm) : t1;
+      int shapeCode = int(t2.w + 0.5);
+
+      vec3 roL = quatInvRotate(rot, ro - pos);
+      vec3 rdL = quatInvRotate(rot, rd);
+      float ht;
+      vec3 nl;
+      if (intersectShape(shapeCode, t4.xyz, t4.w, roL, rdL, ht, nl)) {
+        int eid = int(t0.w + 0.5);
+        if (ht < best.t || (abs(ht - best.t) <= 1e-5 && eid < best.entityId)) {
+          best.t = ht;
+          best.n = normalize(quatRotate(rot, nl));
+          best.hw = ro + rd * ht;
+          best.hl = roL + rdL * ht;
+          best.bodySlot = b;
+          best.entityId = eid;
+          best.flags = flags;
+          best.pattern = int(t7.y + 0.5);
+          best.kappa = t7.z;
+          vec4 t5 = texelFetch(uSceneTex, ivec2(col + 5, row), 0);
+          vec4 t6 = texelFetch(uSceneTex, ivec2(col + 6, row), 0);
+          best.rough = t5.w;
+          best.specF0 = t6.xyz;
+          best.ior = t6.w;
+          best.albedo = evalPatternAlbedo(best.pattern, t5.xyz, best.hl, best.hw, eid);
+          found = true;
+        }
+      }
+    }
+  }
+  return found;
+}
+`;
+
+    // PASS 1: Target-Res Primary Visibility + G-Buffers + Pose-Pair RG32F MVs + Paraxial mv_virtual_spec
+    const PASS1_FS = `#version 300 es
+` + GLSL_COMMON + `
+uniform sampler2D uPrevDepthIdTex;
+uniform vec2 uTargetRes;
+layout(location = 0) out vec4 oAlbedoRough;
+layout(location = 1) out vec4 oSpecF0Conf;
+layout(location = 2) out vec4 oNormDepthId;
+layout(location = 3) out vec4 oMotionVecs;
+
+void main() {
+  vec4 h0 = texelFetch(uSceneTex, ivec2(0, 0), 0);
+  vec4 h1 = texelFetch(uSceneTex, ivec2(1, 0), 0);
+  vec4 h2 = texelFetch(uSceneTex, ivec2(2, 0), 0);
+  vec4 h3 = texelFetch(uSceneTex, ivec2(3, 0), 0);
+  vec4 h4 = texelFetch(uSceneTex, ivec2(4, 0), 0);
+  vec4 h5 = texelFetch(uSceneTex, ivec2(5, 0), 0);
+  vec4 h21 = texelFetch(uSceneTex, ivec2(21, 0), 0);
+
+  mat4 currVP = readMat4(8, 0);
+  mat4 prevVP = readMat4(12, 0);
+  mat4 invVP = readMat4(16, 0);
+
+  float shutter = h1.w;
+  float tauRef = shutter > 0.0 ? (1.0 - 0.5 * shutter) : 1.0;
+  vec2 pixJit = gl_FragCoord.xy + h5.xy;
+  vec2 ndc = (pixJit / uTargetRes) * 2.0 - 1.0;
+  vec4 farClip = invVP * vec4(ndc, 1.0, 1.0);
+  vec3 ro = h4.xyz;
+  vec3 rd = normalize((farClip.xyz / farClip.w) - ro);
+
+  HitInfo hit;
+  if (!traceScene(ro, rd, h21.w, tauRef, false, hit)) {
+    oAlbedoRough = vec4(0.0, 0.0, 0.0, 1.0);
+    oSpecF0Conf = vec4(0.0);
+    oNormDepthId = vec4(0.0, 0.0, h21.w, 0.0);
+    oMotionVecs = vec4(0.0);
+    return;
+  }
+
+  // Strict Rendered Pose-Pair Backward Motion (GL bottom-up pixel delta)
+  int row = 4 + (hit.bodySlot >> 3);
+  int col = (hit.bodySlot & 7) * 8;
+  vec4 currPos = texelFetch(uSceneTex, ivec2(col + 0, row), 0);
+  vec4 currRot = texelFetch(uSceneTex, ivec2(col + 1, row), 0);
+  vec4 prevPos = texelFetch(uSceneTex, ivec2(col + 2, row), 0);
+  vec4 prevRot = texelFetch(uSceneTex, ivec2(col + 3, row), 0);
+
+  vec2 mvBack = vec2(0.0);
+  bool paused = abs(h2.x - h2.y) < 0.5;
+  vec3 wCurr = currPos.xyz + quatRotate(currRot, hit.hl);
+  vec3 wPrev = paused ? wCurr : (prevPos.xyz + quatRotate(prevRot, hit.hl));
+  vec4 clipC = currVP * vec4(wCurr, 1.0);
+  vec4 clipP = prevVP * vec4(wPrev, 1.0);
+  if (clipC.w > 1e-4 && clipP.w > 1e-4) {
+    vec2 pxC = (clipC.xy / clipC.w * 0.5 + 0.5) * uTargetRes;
+    vec2 pxP = (clipP.xy / clipP.w * 0.5 + 0.5) * uTargetRes;
+    mvBack = pxP - pxC;
+  }
+
+  // Curvature-Adjusted Paraxial + Householder Virtual Specular Motion
+  vec2 mvSpec = mvBack;
+  float specConf = 0.0;
+  bool isTrans = (hit.flags & FLAG_TRANSMISSIVE) != 0;
+  vec3 dx1 = wPrev - wCurr;
+  float cosI = clamp(dot(-rd, hit.n), 0.05, 1.0);
+  if (hit.rough < 0.35 && !isTrans && !paused) {
+    vec3 rDir = reflect(rd, hit.n);
+    HitInfo hit2;
+    float t2 = 6.0;
+    vec3 dx2 = vec3(0.0);
+    if (traceScene(hit.hw + hit.n * 1e-3, rDir, h21.w, tauRef, false, hit2)) {
+      t2 = hit2.t;
+      int r2 = 4 + (hit2.bodySlot >> 3);
+      int c2 = (hit2.bodySlot & 7) * 8;
+      vec4 c2p = texelFetch(uSceneTex, ivec2(c2 + 0, r2), 0);
+      vec4 c2r = texelFetch(uSceneTex, ivec2(c2 + 1, r2), 0);
+      vec4 p2p = texelFetch(uSceneTex, ivec2(c2 + 2, r2), 0);
+      vec4 p2r = texelFetch(uSceneTex, ivec2(c2 + 3, r2), 0);
+      vec3 local2 = quatInvRotate(c2r, hit2.hw - c2p.xyz);
+      vec3 w2Prev = p2p.xyz + quatRotate(p2r, local2);
+      dx2 = w2Prev - hit2.hw;
+    }
+    float sRatio = 1.0 / (1.0 + (2.0 * t2 * hit.kappa) / cosI);
+    float dVirt = hit.t + sRatio * t2;
+    vec3 pVirtCurr = ro + rd * dVirt;
+    vec3 rel = dx2 - dx1;
+    vec3 relRefl = rel - hit.n * (2.0 * dot(rel, hit.n));
+    vec3 pVirtPrev = pVirtCurr + dx1 + relRefl * sRatio;
+
+    vec4 vc = currVP * vec4(pVirtCurr, 1.0);
+    vec4 vp = prevVP * vec4(pVirtPrev, 1.0);
+    if (vc.w > 0.05 && vp.w > 0.05) {
+      vec2 vpxC = (vc.xy / vc.w * 0.5 + 0.5) * uTargetRes;
+      vec2 vpxP = (vp.xy / vp.w * 0.5 + 0.5) * uTargetRes;
+      vec2 dmvs = vpxP - vpxC;
+      if (abs(dmvs.x) <= uTargetRes.x && abs(dmvs.y) <= uTargetRes.y) {
+        mvSpec = dmvs;
+        specConf = exp(-8.0 * hit.rough * hit.rough) * smoothstep(0.05, 0.30, cosI);
+      }
+    }
+  }
+
+  // Disocclusion verification against previous frame's depth + entity_id
+  float disoccOk = 1.0;
+  if (h3.x > 0.5 || (hit.flags & FLAG_NEWLY_SPAWNED) != 0) {
+    disoccOk = 0.0;
+  } else {
+    vec2 prevPx = gl_FragCoord.xy + mvBack;
+    if (prevPx.x < 0.0 || prevPx.x >= uTargetRes.x || prevPx.y < 0.0 || prevPx.y >= uTargetRes.y || length(mvBack) > 0.20 * uTargetRes.x) {
+      disoccOk = 0.0;
+    } else {
+      vec4 prevInfo = texelFetch(uPrevDepthIdTex, ivec2(clamp(prevPx, vec2(0.0), uTargetRes - 1.0)), 0);
+      int prevEid = int(prevInfo.w + 0.5) >> 5;
+      if (prevEid != hit.entityId || abs(prevInfo.z - hit.t) > max(0.08, hit.t * 0.08)) {
+        disoccOk = 0.0;
+      }
+    }
+  }
+
+  if (specConf > 0.01 && disoccOk > 0.5) {
+    ivec2 b0 = ivec2(floor(gl_FragCoord.xy - 0.5 + mvSpec));
+    bool sameRefl = true;
+    for (int oy = 0; oy <= 1; ++oy) {
+      for (int ox = 0; ox <= 1; ++ox) {
+        ivec2 tp = b0 + ivec2(ox, oy);
+        if (tp.x < 0 || tp.x >= int(uTargetRes.x) || tp.y < 0 || tp.y >= int(uTargetRes.y)) {
+          sameRefl = false;
+        } else {
+          int pEid = int(texelFetch(uPrevDepthIdTex, tp, 0).w + 0.5) >> 5;
+          if (pEid != hit.entityId) sameRefl = false;
+        }
+      }
+    }
+    if (!sameRefl) {
+      mvSpec = mvBack;
+      specConf = 0.0;
+    }
+  }
+
+  vec2 octN = octEncode(hit.n);
+  oAlbedoRough = vec4(hit.albedo, hit.rough);
+  oSpecF0Conf = vec4(hit.specF0, specConf);
+  oNormDepthId = vec4(octN.x, octN.y, hit.t, float((hit.entityId << 5) | ((disoccOk > 0.5 ? 1 : 0) << 4) | (hit.flags & 15)));
+  oMotionVecs = vec4(mvBack, mvSpec);
+}`;
+
+    // PASS 2: Internal-Res Target-Subpixel Phase-Coupled Path Tracer + Dedicated Target-Res Accumulator
+    const PASS2_BODY = `#version 300 es
+` + GLSL_COMMON + `
+uniform sampler2D uAlbedoRough;
+uniform sampler2D uSpecF0Conf;
+uniform sampler2D uNormDepthId;
+uniform sampler2D uMotionVecs;
+uniform vec2 uTargetRes;
+uniform vec2 uInternalRes;
+uniform int uAccumSampleIdx;
+uniform sampler2D uPrevAccumTex;
+
+vec3 fresnelSchlick(vec3 f0, float cosTh) {
+  float m = clamp(1.0 - cosTh, 0.0, 1.0);
+  float m2 = m * m;
+  return f0 + (1.0 - f0) * (m2 * m2 * m);
+}
+
+float fresnelDielectric(float cosI, float etaI, float etaT) {
+  float sinT2 = (etaI / etaT) * (etaI / etaT) * max(0.0, 1.0 - cosI * cosI);
+  if (sinT2 >= 1.0) return 1.0;
+  float cosT = sqrt(1.0 - sinT2);
+  float rp = (etaT * cosI - etaI * cosT) / (etaT * cosI + etaI * cosT + 1e-6);
+  float rs = (etaI * cosI - etaT * cosT) / (etaI * cosI + etaT * cosT + 1e-6);
+  return 0.5 * (rp * rp + rs * rs);
+}
+
+void buildONB(vec3 n, out vec3 t, out vec3 b) {
+  float s = n.z >= 0.0 ? 1.0 : -1.0;
+  float a = -1.0 / (s + n.z);
+  float k = n.x * n.y * a;
+  t = vec3(1.0 + s * n.x * n.x * a, s * k, -s * n.x);
+  b = vec3(k, s + n.y * n.y * a, -n.y);
+}
+
+vec3 sampleCosineHemi(vec3 n, float u1, float u2) {
+  float r = sqrt(clamp(u1, 0.0, 1.0));
+  float phi = 2.0 * PI * u2;
+  vec3 t, b;
+  buildONB(n, t, b);
+  return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u1)));
+}
+
+float ggxD(float ndh, float alpha) {
+  float a2 = alpha * alpha;
+  float d = ndh * ndh * (a2 - 1.0) + 1.0;
+  return a2 / (PI * d * d + 1e-7);
+}
+float ggxG1(float ndv, float alpha) {
+  float a2 = alpha * alpha;
+  return (2.0 * ndv) / (ndv + sqrt(a2 + (1.0 - a2) * ndv * ndv) + 1e-7);
+}
+float ggxG2(float ndv, float ndl, float alpha) {
+  float a2 = alpha * alpha;
+  float gv = ndl * sqrt(a2 + (1.0 - a2) * ndv * ndv);
+  float gl = ndv * sqrt(a2 + (1.0 - a2) * ndl * ndl);
+  return (2.0 * ndv * ndl) / (gv + gl + 1e-7);
+}
+
+void sampleGGXVNDF(vec3 n, vec3 wo, float rough, float u1, float u2, out vec3 wi, out float pdf, out float gRatio, out vec3 hW) {
+  float alpha = clamp(rough * rough, 0.002, 1.0);
+  vec3 t, b;
+  buildONB(n, t, b);
+  vec3 vo = vec3(dot(wo, t), dot(wo, b), max(1e-4, dot(wo, n)));
+  vec3 vh = normalize(vec3(alpha * vo.x, alpha * vo.y, vo.z));
+  float phi = 2.0 * PI * u1;
+  float z = (1.0 - u2) * (1.0 + vh.z) - vh.z;
+  float st = sqrt(max(0.0, 1.0 - z * z));
+  vec3 hH = vh + vec3(st * cos(phi), st * sin(phi), z);
+  vec3 hL = normalize(vec3(alpha * hH.x, alpha * hH.y, max(1e-4, hH.z)));
+  hW = normalize(t * hL.x + b * hL.y + n * hL.z);
+  wi = normalize(reflect(-wo, hW));
+  float ndl = dot(wi, n);
+  if (ndl <= 0.0) { pdf = 0.0; gRatio = 0.0; return; }
+  float ndv = max(1e-4, dot(wo, n));
+  float ndh = max(1e-4, dot(hW, n));
+  pdf = (ggxD(ndh, alpha) * ggxG1(ndv, alpha)) / (4.0 * ndv + 1e-7);
+  float g1 = ggxG1(ndv, alpha);
+  gRatio = g1 > 1e-5 ? ggxG2(ndv, ndl, alpha) / g1 : 0.0;
+}
+
+vec2 evalGGXBrdfPdf(vec3 n, vec3 wo, vec3 wi, vec3 f0, float rough, out vec3 brdf) {
+  float ndl = dot(wi, n);
+  float ndv = dot(wo, n);
+  if (ndl <= 1e-4 || ndv <= 1e-4) { brdf = vec3(0.0); return vec2(0.0); }
+  vec3 h = normalize(wo + wi);
+  float ndh = max(1e-4, dot(h, n));
+  float vdh = clamp(dot(wo, h), 0.0, 1.0);
+  float alpha = clamp(rough * rough, 0.002, 1.0);
+  float d = ggxD(ndh, alpha);
+  float g2 = ggxG2(ndv, ndl, alpha);
+  float g1 = ggxG1(ndv, alpha);
+  vec3 f = fresnelSchlick(f0, vdh);
+  brdf = f * ((d * g2) / (4.0 * ndv * ndl + 1e-7));
+  return vec2((d * g1) / (4.0 * ndv + 1e-7), vdh);
+}
+
+float powerMIS(float a, float b) {
+  float a2 = a * a;
+  float b2 = b * b;
+  return (a2 + b2) > 1e-10 ? a2 / (a2 + b2) : 0.0;
+}
+
+bool intersectAreaLights(vec3 ro, vec3 rd, float tmax, int nLights, out vec3 outLe, out float outPdf) {
+  float bt = tmax;
+  bool hitL = false;
+  int totalEnabled = 0;
+  for (int i = 0; i < 4; ++i) {
+    if (i >= nLights) break;
+    vec4 l0 = texelFetch(uSceneTex, ivec2(i * 3, 1), 0);
+    if (l0.w > 0.5) totalEnabled++;
+  }
+  float tEn = float(max(1, totalEnabled));
+
+  for (int i = 0; i < 4; ++i) {
+    if (i >= nLights) break;
+    vec4 l0 = texelFetch(uSceneTex, ivec2(i * 3, 1), 0);
+    vec4 l1 = texelFetch(uSceneTex, ivec2(i * 3 + 1, 1), 0);
+    vec4 l2 = texelFetch(uSceneTex, ivec2(i * 3 + 2, 1), 0);
+    int lType = int(l2.w + 0.5);
+    if (l0.w < 0.5 || lType == 1) continue;
+    vec3 nl = normalize(l2.xyz);
+    float denom = dot(rd, nl);
+    if (denom >= -1e-4) continue;
+    float t = dot(l0.xyz - ro, nl) / denom;
+    if (t <= 1e-4 || t >= bt) continue;
+    vec3 hp = ro + rd * t;
+    float rad = max(0.10, l1.w);
+    if (dot(hp - l0.xyz, hp - l0.xyz) <= rad * rad) {
+      float area = PI * rad * rad;
+      outLe = l1.xyz / area;
+      outPdf = ((t * t) / (abs(denom) + 1e-5)) * (1.0 / area) / tEn;
+      bt = t;
+      hitL = true;
+    }
+  }
+  return hitL;
+}
+
+void sampleLightNEE(int nLights, vec3 p, uint fIdx, uint pixLin, uint sIdx, uint bounce, uvec2 seedKey,
+                    out vec3 wi, out float dist, out vec3 le, out float pdfL, out bool isDelta, out float selProb) {
+  int idxArr[4];
+  int cnt = 0;
+  for (int i = 0; i < 4; ++i) {
+    if (i >= nLights) break;
+    vec4 l0 = texelFetch(uSceneTex, ivec2(i * 3, 1), 0);
+    vec4 l1 = texelFetch(uSceneTex, ivec2(i * 3 + 1, 1), 0);
+    if (l0.w > 0.5 && dot(l1.xyz, vec3(1.0)) > 1e-4) {
+      idxArr[cnt++] = i;
+    }
+  }
+  if (cnt == 0) { pdfL = 0.0; return; }
+  float uPick = philox4x32_10(fIdx, pixLin, sIdx, bounce, 8u, seedKey).x;
+  int li = idxArr[min(cnt - 1, int(uPick * float(cnt)))];
+  selProb = 1.0 / float(cnt);
+
+  vec4 l0 = texelFetch(uSceneTex, ivec2(li * 3, 1), 0);
+  vec4 l1 = texelFetch(uSceneTex, ivec2(li * 3 + 1, 1), 0);
+  vec4 l2 = texelFetch(uSceneTex, ivec2(li * 3 + 2, 1), 0);
+  int lType = int(l2.w + 0.5);
+
+  if (lType == 1) {
+    vec3 toL = l0.xyz - p;
+    dist = max(1e-4, length(toL));
+    wi = toL / dist;
+    float spCos = dot(-wi, normalize(l2.xyz));
+    float fall = clamp((spCos - l1.w) / (1.0 - l1.w + 1e-4), 0.0, 1.0);
+    le = l1.xyz * (fall * fall) / (dist * dist + 0.05);
+    pdfL = 1.0;
+    isDelta = true;
+  } else {
+    vec4 u = philox4x32_10(fIdx, pixLin, sIdx, bounce, 9u, seedKey);
+    float rad = max(0.10, l1.w);
+    float r = rad * sqrt(u.x);
+    float phi = 2.0 * PI * u.y;
+    vec3 nl = normalize(l2.xyz);
+    vec3 t, b;
+    buildONB(nl, t, b);
+    vec3 lp = l0.xyz + t * (r * cos(phi)) + b * (r * sin(phi));
+    vec3 toL = lp - p;
+    dist = max(1e-4, length(toL));
+    wi = toL / dist;
+    float cosL = dot(-wi, nl);
+    if (cosL <= 1e-4) { pdfL = 0.0; return; }
+    float area = PI * rad * rad;
+    le = l1.xyz / area;
+    pdfL = (dist * dist) / (area * cosL);
+    isDelta = false;
+  }
+}
+
+void traceSample(ivec2 targetPx, uint fIdx, uint sIdx, uvec2 seedKey, float shutter, out vec3 radDiff, out vec3 radSpec) {
+  vec4 h4 = texelFetch(uSceneTex, ivec2(4, 0), 0);
+  vec4 h5 = texelFetch(uSceneTex, ivec2(5, 0), 0);
+  vec4 h7 = texelFetch(uSceneTex, ivec2(7, 0), 0);
+  vec4 h20 = texelFetch(uSceneTex, ivec2(20, 0), 0);
+  vec4 h21 = texelFetch(uSceneTex, ivec2(21, 0), 0);
+  vec4 h3 = texelFetch(uSceneTex, ivec2(3, 0), 0);
+  int nLights = int(h3.w + 0.5);
+  mat4 invVP = readMat4(16, 0);
+
+  uint pixLin = uint(targetPx.y) * uint(uTargetRes.x) + uint(targetPx.x);
+  vec2 jit = (sIdx == 0u && shutter <= 0.0) ? h5.xy : (philox4x32_10(fIdx, pixLin, sIdx, 0u, 0u, seedKey).xy - 0.5);
+  float tauNorm = shutter > 0.0 ? (1.0 - (1.0 - philox4x32_10(fIdx, pixLin, sIdx, 0u, 2u, seedKey).x) * shutter) : 1.0;
+
+  vec2 ndc = ((vec2(targetPx) + 0.5 + jit) / uTargetRes) * 2.0 - 1.0;
+  vec4 farClip = invVP * vec4(ndc, 1.0, 1.0);
+  vec3 ro = mix(h20.xyz, h4.xyz, tauNorm);
+  vec3 rd = normalize((farClip.xyz / farClip.w) - h4.xyz);
+
+  radDiff = vec3(0.0);
+  radSpec = vec3(0.0);
+  vec3 throughput = vec3(1.0);
+  int specRoute = -1;
+  bool prevDelta = true;
+  float prevPdf = 1.0;
+
+  for (int bounce = 0; bounce < 6; ++bounce) {
+    HitInfo hit;
+    bool gotHit = traceScene(ro, rd, h21.w, tauNorm, false, hit);
+    float tScene = gotHit ? hit.t : h21.w;
+
+    vec3 le; float lPdf;
+    if (intersectAreaLights(ro, rd, tScene, nLights, le, lPdf)) {
+      float mis = prevDelta ? 1.0 : powerMIS(prevPdf, lPdf);
+      vec3 c = throughput * le * mis;
+      if (specRoute != 0) radSpec += c; else radDiff += c;
+      break;
+    }
+
+    if (!gotHit) {
+      vec3 sky = h7.xyz * (h7.w * (0.6 + 0.8 * clamp(rd.y * 0.5 + 0.5, 0.0, 1.0)));
+      vec3 c = throughput * sky;
+      if (specRoute != 0) radSpec += c; else radDiff += c;
+      break;
+    }
+
+    vec3 wo = -rd;
+    bool front = dot(rd, hit.n) < 0.0;
+    vec3 n = front ? hit.n : -hit.n;
+    bool isTrans = (hit.flags & FLAG_TRANSMISSIVE) != 0;
+    bool isCond = (hit.flags & FLAG_CONDUCTOR) != 0;
+    bool isSSS = (hit.flags & FLAG_SSS) != 0;
+
+    float uLobe = philox4x32_10(fIdx, pixLin, sIdx, uint(bounce), 5u, seedKey).x;
+    vec2 uDir = philox4x32_10(fIdx, pixLin, sIdx, uint(bounce), 6u, seedKey).xy;
+
+    if (isTrans) {
+      if (bounce == 0) specRoute = 1;
+      float eta = front ? (1.0 / hit.ior) : hit.ior;
+      float cosI = clamp(dot(wo, n), 0.0, 1.0);
+      float fr = fresnelDielectric(cosI, front ? 1.0 : hit.ior, front ? hit.ior : 1.0);
+      if (!front) throughput *= exp(-vec3(0.04, 0.015, 0.01) * hit.t);
+      vec3 refr = refract(rd, n, eta);
+      if (uLobe < fr || dot(refr, refr) < 0.1) {
+        rd = reflect(rd, n);
+        ro = hit.hw + n * 1e-3;
+      } else {
+        if (hit.rough > 0.035) {
+          vec3 j = sampleCosineHemi(refr, uDir.x, uDir.y);
+          rd = normalize(mix(refr, j, hit.rough * 0.5));
+        } else {
+          rd = normalize(refr);
+        }
+        ro = hit.hw - n * 1e-3;
+      }
+      prevDelta = hit.rough <= 0.035;
+      prevPdf = 1.0;
+    } else if (isCond) {
+      if (bounce == 0) specRoute = 1;
+      if (hit.rough > 0.025) {
+        vec3 wiL, leL; float distL, pdfL, selP; bool dL;
+        sampleLightNEE(nLights, hit.hw, fIdx, pixLin, sIdx, uint(bounce), seedKey, wiL, distL, leL, pdfL, dL, selP);
+        float ndl = dot(wiL, n);
+        if (pdfL > 1e-7 && ndl > 1e-4) {
+          HitInfo sh;
+          if (!traceScene(hit.hw + n * 1e-3, wiL, distL - 2e-3, tauNorm, true, sh)) {
+            vec3 brdf; vec2 bp = evalGGXBrdfPdf(n, wo, wiL, hit.specF0, hit.rough, brdf);
+            float mis = dL ? 1.0 : powerMIS(pdfL * selP, bp.x);
+            vec3 c = throughput * brdf * leL * (ndl * mis / (pdfL * selP));
+            if (specRoute != 0) radSpec += c; else radDiff += c;
+          }
+        }
+      }
+      vec3 wi; float pdf, gRatio; vec3 hW;
+      sampleGGXVNDF(n, wo, hit.rough, uDir.x, uDir.y, wi, pdf, gRatio, hW);
+      if (pdf <= 1e-6 || gRatio <= 0.0) break;
+      throughput *= fresnelSchlick(hit.specF0, clamp(dot(wo, hW), 0.0, 1.0)) * gRatio;
+      ro = hit.hw + n * 1e-3;
+      rd = wi;
+      prevDelta = hit.rough <= 0.025;
+      prevPdf = pdf;
+    } else {
+      vec3 alb = isSSS ? (hit.albedo * 0.90 + vec3(0.08, 0.02, 0.015)) : hit.albedo;
+      float ndv = clamp(dot(wo, n), 1e-4, 1.0);
+      vec3 fCoat = fresnelSchlick(hit.specF0, ndv);
+      float specProb = clamp(max(fCoat.x, max(fCoat.y, fCoat.z)), 0.04, 0.60);
+
+      vec3 wiL, leL; float distL, pdfL, selP; bool dL;
+      sampleLightNEE(nLights, hit.hw, fIdx, pixLin, sIdx, uint(bounce), seedKey, wiL, distL, leL, pdfL, dL, selP);
+      float ndl = dot(wiL, n);
+      if (pdfL > 1e-7 && ndl > 1e-4) {
+        HitInfo sh;
+        if (!traceScene(hit.hw + n * 1e-3, wiL, distL - 2e-3, tauNorm, true, sh)) {
+          vec3 kd = vec3(1.0) - fCoat;
+          vec3 brdfD = (alb * kd) / PI;
+          float pdfD = (ndl / PI) * (1.0 - specProb);
+          vec3 brdfS; vec2 bp = evalGGXBrdfPdf(n, wo, wiL, hit.specF0, hit.rough, brdfS);
+          float mis = dL ? 1.0 : powerMIS(pdfL * selP, pdfD + bp.x * specProb);
+          float sc = (ndl * mis) / (pdfL * selP);
+          vec3 cD = throughput * brdfD * leL * sc;
+          vec3 cS = throughput * brdfS * leL * sc;
+          if (bounce == 0) { radDiff += cD; radSpec += cS; }
+          else if (specRoute == 1) radSpec += (cD + cS);
+          else radDiff += (cD + cS);
+        }
+      }
+
+      if (uLobe < specProb) {
+        if (bounce == 0) specRoute = 1;
+        vec3 wi; float pdf, gRatio; vec3 hW;
+        sampleGGXVNDF(n, wo, hit.rough, uDir.x, uDir.y, wi, pdf, gRatio, hW);
+        if (pdf <= 1e-6 || gRatio <= 0.0) break;
+        throughput *= fresnelSchlick(hit.specF0, clamp(dot(wo, hW), 0.0, 1.0)) * (gRatio / specProb);
+        ro = hit.hw + n * 1e-3;
+        rd = wi;
+        prevDelta = hit.rough <= 0.025;
+        prevPdf = pdf * specProb + (max(0.0, dot(wi, n)) / PI) * (1.0 - specProb);
+      } else {
+        if (bounce == 0) specRoute = 0;
+        vec3 wi = sampleCosineHemi(n, uDir.x, uDir.y);
+        float ndlB = dot(wi, n);
+        if (ndlB <= 1e-4) break;
+        vec3 brdfS; vec2 bp = evalGGXBrdfPdf(n, wo, wi, hit.specF0, hit.rough, brdfS);
+        throughput *= (alb * (vec3(1.0) - fCoat)) / (1.0 - specProb);
+        ro = hit.hw + n * 1e-3;
+        rd = wi;
+        prevDelta = false;
+        prevPdf = (ndlB / PI) * (1.0 - specProb) + bp.x * specProb;
+      }
+    }
+
+    if (bounce >= 2) {
+      float pBase = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
+      float pRR = (isTrans || hit.rough < 0.15) ? max(pBase, 0.95) : pBase;
+      float uRR = philox4x32_10(fIdx, pixLin, sIdx, uint(bounce), 11u, seedKey).x;
+      if (uRR >= pRR) break;
+      throughput /= pRR;
+    }
+  }
+}
+`;
+
+    const PASS2_FS = PASS2_BODY + `
+layout(location = 0) out vec4 oDemodDiff;
+layout(location = 1) out vec4 oDemodSpec;
+layout(location = 2) out vec4 oRawHdr;
+
+void main() {
+  vec4 h0 = texelFetch(uSceneTex, ivec2(0, 0), 0);
+  vec4 h1 = texelFetch(uSceneTex, ivec2(1, 0), 0);
+  vec4 h2 = texelFetch(uSceneTex, ivec2(2, 0), 0);
+
+  uint fIdx = uint(h0.w + 0.5);
+  int spp = clamp(int(h1.z + 0.5), 1, 4);
+  float shutter = h1.w;
+  float expS = h2.z;
+  uvec2 seedKey = uvec2(918273645u, 0u);
+
+  ivec2 pxI = ivec2(gl_FragCoord.xy);
+  ivec2 phase = ivec2(int(h1.x + 0.5), int(h1.y + 0.5));
+  ivec2 pxT = pxI * 2 + phase;
+
+  vec3 sumD = vec3(0.0);
+  vec3 sumS = vec3(0.0);
+  for (int s = 0; s < 4; ++s) {
+    if (s >= spp) break;
+    vec3 rd, rs;
+    traceSample(pxT, fIdx, uint(s), seedKey, shutter, rd, rs);
+    sumD += rd;
+    sumS += rs;
+  }
+  float invSpp = 1.0 / float(spp);
+  vec3 lowD = sumD * invSpp;
+  vec3 lowS = sumS * invSpp;
+
+  vec4 ar = texelFetch(uAlbedoRough, pxT, 0);
+  vec4 sf = texelFetch(uSpecF0Conf, pxT, 0);
+  vec4 nd = texelFetch(uNormDepthId, pxT, 0);
+  vec4 mv = texelFetch(uMotionVecs, pxT, 0);
+  int flags = int(nd.w + 0.5) & 15;
+  vec3 nw = octDecode(nd.xy);
+  float mbGate = shutter > 0.0 ? smoothstep(1.5, 10.0, length(mv.xy) * shutter) * 0.85 : 0.0;
+
+  vec3 dDiff, dSpec;
+  computeDemodDivisors(ar.xyz, sf.xyz, ar.w, clamp(abs(nw.z), 0.2, 1.0), flags, mbGate, dDiff, dSpec);
+  vec3 logD = log(1.0 + max((expS * lowD) / dDiff, vec3(0.0)));
+  vec3 logS = log(1.0 + max((expS * lowS) / dSpec, vec3(0.0)));
+
+  oDemodDiff = vec4(logD, 1.0);
+  oDemodSpec = vec4(logS, 1.0);
+  oRawHdr = vec4(lowD + lowS, 1.0);
+}`;
+
+    const PASS2_ACCUM_FS = PASS2_BODY + `
+layout(location = 0) out vec4 oRawHdr;
+
+void main() {
+  vec4 h0 = texelFetch(uSceneTex, ivec2(0, 0), 0);
+  vec4 h1 = texelFetch(uSceneTex, ivec2(1, 0), 0);
+  uint fIdx = uint(h0.w + 0.5);
+  float shutter = h1.w;
+  uvec2 seedKey = uvec2(918273645u, 0u);
+
+  ivec2 pxT = ivec2(gl_FragCoord.xy);
+  vec3 rd = vec3(0.0), rs = vec3(0.0);
+  traceSample(pxT, fIdx, uint(uAccumSampleIdx), seedKey, shutter, rd, rs);
+  vec3 cur = rd + rs;
+  vec3 prev = uAccumSampleIdx > 0 ? texelFetch(uPrevAccumTex, pxT, 0).xyz : vec3(0.0);
+  vec3 avg = mix(prev, cur, 1.0 / float(uAccumSampleIdx + 1));
+  oRawHdr = vec4(avg, 1.0);
+}`;
+
+    // Shared Weight Texel reader + MLP helper for Pass 3a..3e
+    const GLSL_WEIGHTS = `
+float readWeight(int idx) {
+  int tIdx = idx >> 2;
+  int comp = idx & 3;
+  vec4 t = texelFetch(uWeightsTex, ivec2(tIdx & 63, tIdx >> 6), 0);
+  return comp == 0 ? t.x : (comp == 1 ? t.y : (comp == 2 ? t.z : t.w));
+}
+vec4 readWeight4(int baseIdx) {
+  return vec4(readWeight(baseIdx), readWeight(baseIdx + 1), readWeight(baseIdx + 2), readWeight(baseIdx + 3));
+}
+float silu(float x) { return x / (1.0 + exp(-clamp(x, -20.0, 20.0))); }
+vec4 silu4(vec4 x) { return x / (1.0 + exp(-clamp(x, -20.0, 20.0))); }
+
+void evalCondMLP(out float betaD, out float betaS, out vec4 gamma0, out vec4 gamma1, out vec4 beta0, out vec4 beta1) {
+  vec4 h1 = texelFetch(uSceneTex, ivec2(1, 0), 0);
+  vec4 h2 = texelFetch(uSceneTex, ivec2(2, 0), 0);
+  vec4 h3 = texelFetch(uSceneTex, ivec2(3, 0), 0);
+  vec4 h5 = texelFetch(uSceneTex, ivec2(5, 0), 0);
+  float expRatio = h2.w > 1e-6 ? clamp((h2.z - h2.w) / h2.w, -2.0, 2.0) : 0.0;
+  float maxFluxD = clamp(texelFetch(uSceneTex, ivec2(22, 0), 0).x, 0.0, 2.0);
+  float cond[6];
+  cond[0] = h3.y; cond[1] = maxFluxD; cond[2] = expRatio;
+  cond[3] = h1.w; cond[4] = h5.x; cond[5] = h5.y;
+
+  float hm[16];
+  for (int i = 0; i < 16; ++i) {
+    float acc = readWeight(96 + i);
+    for (int j = 0; j < 6; ++j) acc += readWeight(i * 6 + j) * cond[j];
+    hm[i] = silu(acc);
+  }
+  float mo[18];
+  for (int i = 0; i < 18; ++i) {
+    float acc = readWeight(112 + 288 + i);
+    for (int j = 0; j < 16; ++j) acc += readWeight(112 + i * 16 + j) * hm[j];
+    mo[i] = acc;
+  }
+  betaD = 1.0 / (1.0 + exp(-clamp(mo[0], -20.0, 20.0)));
+  betaS = 1.0 / (1.0 + exp(-clamp(mo[1], -20.0, 20.0)));
+  gamma0 = 1.0 + 0.5 * tanh(vec4(mo[2], mo[3], mo[4], mo[5]));
+  gamma1 = 1.0 + 0.5 * tanh(vec4(mo[6], mo[7], mo[8], mo[9]));
+  beta0 = vec4(mo[10], mo[11], mo[12], mo[13]);
+  beta1 = vec4(mo[14], mo[15], mo[16], mo[17]);
+}
+`;
+
+    // PASS 3a: Internal-Res History Warp + 16->8 Stem + FiLM -> FEAT_A (ch 0..3), FEAT_B (ch 4..7)
+    const PASS3_STEM_FS = `#version 300 es
+` + GLSL_COMMON + GLSL_WEIGHTS + `
+uniform sampler2D uDemodDiffLow;
+uniform sampler2D uDemodSpecLow;
+uniform sampler2D uHistDiff;
+uniform sampler2D uHistSpec;
+uniform sampler2D uNormDepthId;
+uniform sampler2D uSpecF0Conf;
+uniform sampler2D uMotionVecs;
+uniform sampler2D uAlbedoRough;
+uniform vec2 uTargetRes;
+uniform vec2 uInternalRes;
+uniform int uHistValid;
+
+layout(location = 0) out vec4 oFeat0;
+layout(location = 1) out vec4 oFeat1;
+
+void sampleInput16(ivec2 pxI, ivec2 phase, bool useHist, float betaD, float betaS, out float f[16]) {
+  ivec2 cI = clamp(pxI, ivec2(0), ivec2(uInternalRes) - 1);
+  vec3 ld = texelFetch(uDemodDiffLow, cI, 0).xyz;
+  vec3 ls = texelFetch(uDemodSpecLow, cI, 0).xyz;
+  ivec2 pxT = cI * 2 + phase;
+  vec4 nd = texelFetch(uNormDepthId, pxT, 0);
+  float rough = texelFetch(uAlbedoRough, pxT, 0).w;
+  vec3 nw = octDecode(nd.xy);
+  vec3 hdAvg = vec3(0.0);
+  vec3 hsAvg = vec3(0.0);
+  float vAvg = 0.0;
+  if (useHist) {
+    for (int sy = 0; sy < 2; ++sy) {
+      for (int sx = 0; sx < 2; ++sx) {
+        ivec2 p = cI * 2 + ivec2(sx, sy);
+        vec4 ndp = texelFetch(uNormDepthId, p, 0);
+        float dis = float((int(ndp.w + 0.5) >> 4) & 1);
+        vec4 mvp = texelFetch(uMotionVecs, p, 0);
+        float cSp = texelFetch(uSpecF0Conf, p, 0).w;
+        vec2 uvD = (vec2(p) + 0.5 + mvp.xy) / uTargetRes;
+        vec2 uvS = (vec2(p) + 0.5 + mix(mvp.xy, mvp.zw, cSp)) / uTargetRes;
+        hdAvg += texture(uHistDiff, clamp(uvD, 0.0, 1.0)).xyz * (1.0 - betaD) * dis;
+        hsAvg += texture(uHistSpec, clamp(uvS, 0.0, 1.0)).xyz * (1.0 - betaS) * dis;
+        vAvg += dis;
+      }
+    }
+    hdAvg *= 0.25; hsAvg *= 0.25; vAvg *= 0.25;
+  }
+  f[0]=ld.x; f[1]=ld.y; f[2]=ld.z;
+  f[3]=ls.x; f[4]=ls.y; f[5]=ls.z;
+  f[6]=hdAvg.x; f[7]=hdAvg.y; f[8]=hdAvg.z;
+  f[9]=hsAvg.x; f[10]=hsAvg.y; f[11]=hsAvg.z;
+  f[12]=nw.x; f[13]=nw.y; f[14]=rough; f[15]=vAvg;
+}
+
+void main() {
+  vec4 h1 = texelFetch(uSceneTex, ivec2(1, 0), 0);
+  vec4 h3 = texelFetch(uSceneTex, ivec2(3, 0), 0);
+  ivec2 phase = ivec2(int(h1.x + 0.5), int(h1.y + 0.5));
+  bool useHist = (uHistValid != 0) && (h3.x < 0.5);
+
+  float betaD, betaS; vec4 g0, g1, b0, b1;
+  evalCondMLP(betaD, betaS, g0, g1, b0, b1);
+
+  ivec2 pxI = ivec2(gl_FragCoord.xy);
+  float acc[8];
+  const int OFF_STEM = 418;
+  const int B_OFF = OFF_STEM + 1152;
+  for (int oc = 0; oc < 8; ++oc) acc[oc] = readWeight(B_OFF + oc);
+
+  for (int ky = 0; ky < 3; ++ky) {
+    for (int kx = 0; kx < 3; ++kx) {
+      float f[16];
+      sampleInput16(pxI + ivec2(kx - 1, ky - 1), phase, useHist, betaD, betaS, f);
+      int k = ky * 3 + kx;
+      for (int oc = 0; oc < 8; ++oc) {
+        int wb = OFF_STEM + (oc * 16) * 9 + k;
+        float s = 0.0;
+        for (int ic = 0; ic < 16; ++ic) s += readWeight(wb + ic * 9) * f[ic];
+        acc[oc] += s;
+      }
+    }
+  }
+  oFeat0 = vec4(silu(acc[0]), silu(acc[1]), silu(acc[2]), silu(acc[3])) * g0 + b0;
+  oFeat1 = vec4(silu(acc[4]), silu(acc[5]), silu(acc[6]), silu(acc[7])) * g1 + b1;
+}`;
+
+    // PASS 3b-d: Dilated Residual Block (8 -> 8, d in {1, 2, 4})
+    const PASS3_RES_FS = `#version 300 es
+` + GLSL_COMMON + GLSL_WEIGHTS + `
+uniform sampler2D uFeat0;
+uniform sampler2D uFeat1;
+uniform vec2 uInternalRes;
+uniform int uDilation;
+uniform int uWeightOffset;
+
+layout(location = 0) out vec4 oFeat0;
+layout(location = 1) out vec4 oFeat1;
+
+void main() {
+  ivec2 px = ivec2(gl_FragCoord.xy);
+  ivec2 maxP = ivec2(uInternalRes) - 1;
+  float acc[8];
+  int bOff = uWeightOffset + 576;
+  for (int oc = 0; oc < 8; ++oc) acc[oc] = readWeight(bOff + oc);
+
+  for (int ky = 0; ky < 3; ++ky) {
+    for (int kx = 0; kx < 3; ++kx) {
+      ivec2 sp = clamp(px + ivec2(kx - 1, ky - 1) * uDilation, ivec2(0), maxP);
+      vec4 f0 = texelFetch(uFeat0, sp, 0);
+      vec4 f1 = texelFetch(uFeat1, sp, 0);
+      int k = ky * 3 + kx;
+      for (int oc = 0; oc < 8; ++oc) {
+        int wb = uWeightOffset + (oc * 8) * 9 + k;
+        acc[oc] += dot(f0, vec4(readWeight(wb), readWeight(wb + 9), readWeight(wb + 18), readWeight(wb + 27)));
+        acc[oc] += dot(f1, vec4(readWeight(wb + 36), readWeight(wb + 45), readWeight(wb + 54), readWeight(wb + 63)));
+      }
+    }
+  }
+  vec4 c0 = texelFetch(uFeat0, px, 0);
+  vec4 c1 = texelFetch(uFeat1, px, 0);
+  oFeat0 = c0 + vec4(silu(acc[0]), silu(acc[1]), silu(acc[2]), silu(acc[3]));
+  oFeat1 = c1 + vec4(silu(acc[4]), silu(acc[5]), silu(acc[6]), silu(acc[7]));
+}`;
+
+    // PASS 3e: Prediction Head (8 -> 12 across 3 RGBA16F MRTs)
+    const PASS3_HEAD_FS = `#version 300 es
+` + GLSL_COMMON + GLSL_WEIGHTS + `
+uniform sampler2D uFeat0;
+uniform sampler2D uFeat1;
+uniform vec2 uInternalRes;
+
+layout(location = 0) out vec4 oHead0;
+layout(location = 1) out vec4 oHead1;
+layout(location = 2) out vec4 oHead2;
+
+void main() {
+  ivec2 px = ivec2(gl_FragCoord.xy);
+  ivec2 maxP = ivec2(uInternalRes) - 1;
+  const int OFF_HEAD = 418 + 1160 + 584 * 3;
+  const int B_OFF = OFF_HEAD + 864;
+  float acc[12];
+  for (int oc = 0; oc < 12; ++oc) acc[oc] = readWeight(B_OFF + oc);
+
+  for (int ky = 0; ky < 3; ++ky) {
+    for (int kx = 0; kx < 3; ++kx) {
+      ivec2 sp = clamp(px + ivec2(kx - 1, ky - 1), ivec2(0), maxP);
+      vec4 f0 = texelFetch(uFeat0, sp, 0);
+      vec4 f1 = texelFetch(uFeat1, sp, 0);
+      int k = ky * 3 + kx;
+      for (int oc = 0; oc < 12; ++oc) {
+        int wb = OFF_HEAD + (oc * 8) * 9 + k;
+        acc[oc] += dot(f0, vec4(readWeight(wb), readWeight(wb + 9), readWeight(wb + 18), readWeight(wb + 27)));
+        acc[oc] += dot(f1, vec4(readWeight(wb + 36), readWeight(wb + 45), readWeight(wb + 54), readWeight(wb + 63)));
+      }
+    }
+  }
+  oHead0 = vec4(acc[0], acc[1], acc[2], acc[3]);
+  oHead1 = vec4(acc[4], acc[5], acc[6], acc[7]);
+  oHead2 = vec4(acc[8], acc[9], acc[10], acc[11]);
+}`;
+
+    // PASS 4: Target-Res Joint-Bilateral Synthesis + Dual History Warp + fallback_mask + Safe Remodulation
+    const PASS4_SYNTH_FS = `#version 300 es
+` + GLSL_COMMON + GLSL_WEIGHTS + `
+uniform sampler2D uDemodDiffLow;
+uniform sampler2D uDemodSpecLow;
+uniform sampler2D uHistDiff;
+uniform sampler2D uHistSpec;
+uniform sampler2D uAlbedoRough;
+uniform sampler2D uSpecF0Conf;
+uniform sampler2D uNormDepthId;
+uniform sampler2D uMotionVecs;
+uniform sampler2D uHead0;
+uniform sampler2D uHead1;
+uniform sampler2D uHead2;
+uniform vec2 uTargetRes;
+uniform vec2 uInternalRes;
+uniform int uHistValid;
+
+layout(location = 0) out vec4 oNextHistDiff;
+layout(location = 1) out vec4 oNextHistSpec;
+layout(location = 2) out vec4 oHdrOut; // xyz=HDR linear, w=fallback_mask (0 or 1)
+
+void main() {
+  vec4 h1 = texelFetch(uSceneTex, ivec2(1, 0), 0);
+  vec4 h2 = texelFetch(uSceneTex, ivec2(2, 0), 0);
+  vec4 h3 = texelFetch(uSceneTex, ivec2(3, 0), 0);
+  ivec2 phase = ivec2(int(h1.x + 0.5), int(h1.y + 0.5));
+  float shutter = h1.w;
+  float expS = h2.z;
+  bool useHist = (uHistValid != 0) && (h3.x < 0.5);
+
+  ivec2 pxT = ivec2(gl_FragCoord.xy);
+  ivec2 maxT = ivec2(uTargetRes) - 1;
+  ivec2 maxI = ivec2(uInternalRes) - 1;
+
+  vec4 arC = texelFetch(uAlbedoRough, pxT, 0);
+  vec4 sfC = texelFetch(uSpecF0Conf, pxT, 0);
+  vec4 ndC = texelFetch(uNormDepthId, pxT, 0);
+  vec4 mvC = texelFetch(uMotionVecs, pxT, 0);
+  float zC = ndC.z;
+  vec3 nC = octDecode(ndC.xy);
+  int flags = int(ndC.w + 0.5) & 15;
+  float disOk = useHist ? float((int(ndC.w + 0.5) >> 4) & 1) : 0.0;
+
+  // Joint-bilateral 3x3 splat of active low-spp demodulated input
+  ivec2 baseI = clamp(pxT / 2, ivec2(0), maxI);
+  vec3 accD = vec3(0.0);
+  vec3 accS = vec3(0.0);
+  float wSum = 0.0;
+  for (int dv = -1; dv <= 1; ++dv) {
+    for (int du = -1; du <= 1; ++du) {
+      ivec2 nI = clamp(baseI + ivec2(du, dv), ivec2(0), maxI);
+      ivec2 sT = clamp(nI * 2 + phase, ivec2(0), maxT);
+      vec4 ndN = texelFetch(uNormDepthId, sT, 0);
+      float dz = abs(ndN.z - zC) / (zC + 0.1);
+      float ndot = max(0.0, dot(nC, octDecode(ndN.xy)));
+      vec2 dpx = vec2(sT - pxT);
+      float w = exp(-dz * 12.0 - dot(dpx, dpx) * 0.25) * (ndot * ndot + 0.01);
+      accD += texelFetch(uDemodDiffLow, nI, 0).xyz * w;
+      accS += texelFetch(uDemodSpecLow, nI, 0).xyz * w;
+      wSum += w;
+    }
+  }
+  vec3 baseDiffLog = accD / max(wSum, 1e-6);
+  vec3 baseSpecLog = accS / max(wSum, 1e-6);
+
+  // Joint-bilateral 2x2 upsampling of neural Head outputs
+  vec2 uf = (vec2(pxT) + 0.5) * 0.5 - 0.5;
+  ivec2 u0v0 = clamp(ivec2(floor(uf)), ivec2(0), maxI);
+  vec4 h0A = vec4(0.0), h1A = vec4(0.0), h2A = vec4(0.0);
+  float hwSum = 0.0;
+  for (int dv = 0; dv <= 1; ++dv) {
+    for (int du = 0; du <= 1; ++du) {
+      ivec2 nI = clamp(u0v0 + ivec2(du, dv), ivec2(0), maxI);
+      ivec2 sT = clamp(nI * 2 + phase, ivec2(0), maxT);
+      vec4 ndN = texelFetch(uNormDepthId, sT, 0);
+      float dz = abs(ndN.z - zC) / (zC + 0.1);
+      float ndot = max(0.0, dot(nC, octDecode(ndN.xy)));
+      float bil = max(0.1, 1.0 - abs(uf.x - float(nI.x))) * max(0.1, 1.0 - abs(uf.y - float(nI.y)));
+      float w = bil * exp(-dz * 10.0) * (ndot * ndot + 0.02);
+      h0A += texelFetch(uHead0, nI, 0) * w;
+      h1A += texelFetch(uHead1, nI, 0) * w;
+      h2A += texelFetch(uHead2, nI, 0) * w;
+      hwSum += w;
+    }
+  }
+  float invHw = 1.0 / max(hwSum, 1e-6);
+  h0A *= invHw; h1A *= invHw; h2A *= invHw;
+
+  float betaD, betaS; vec4 g0, g1, b0, b1;
+  evalCondMLP(betaD, betaS, g0, g1, b0, b1);
+
+  vec3 histDW = vec3(0.0);
+  vec3 histSW = vec3(0.0);
+  if (disOk > 0.5) {
+    vec2 uvD = (vec2(pxT) + 0.5 + mvC.xy) / uTargetRes;
+    vec2 uvS = (vec2(pxT) + 0.5 + mix(mvC.xy, mvC.zw, sfC.w)) / uTargetRes;
+    histDW = texture(uHistDiff, clamp(uvD, 0.0, 1.0)).xyz;
+    histSW = texture(uHistSpec, clamp(uvS, 0.0, 1.0)).xyz;
+  }
+
+  float gammaD = 1.0 / (1.0 + exp(-clamp(h0A.x, -12.0, 12.0)));
+  float gammaS = 1.0 / (1.0 + exp(-clamp(h1A.x, -12.0, 12.0)));
+  float blendD = (1.0 / (1.0 + exp(-clamp(h2A.x, -12.0, 12.0)))) * disOk * (1.0 - betaD);
+  float blendS = (1.0 / (1.0 + exp(-clamp(h2A.y, -12.0, 12.0)))) * disOk * (1.0 - betaS);
+  float fbConf = 1.0 / (1.0 + exp(-clamp(h2A.z, -12.0, 12.0)));
+
+  vec3 rawD = gammaD * baseDiffLog + h0A.yzw;
+  vec3 rawS = gammaS * baseSpecLog + h1A.yzw;
+  vec3 finDLog = mix(rawD, histDW, blendD);
+  vec3 finSLog = mix(rawS, histSW, blendS);
+
+  float fbMask = 0.0;
+  bool badVal = any(isnan(finDLog)) || any(isinf(finDLog)) || any(isnan(finSLog)) || any(isinf(finSLog));
+  if (length(mvC.xy) > 0.20 * uTargetRes.x || badVal || fbConf < 0.05) {
+    fbMask = 1.0;
+    finDLog = baseDiffLog;
+    finSLog = baseSpecLog;
+  }
+
+  oNextHistDiff = vec4(finDLog, 1.0);
+  oNextHistSpec = vec4(finSLog, 1.0);
+
+  vec3 td = max(exp(clamp(finDLog, -4.0, 10.0)) - 1.0, vec3(0.0));
+  vec3 ts = max(exp(clamp(finSLog, -4.0, 10.0)) - 1.0, vec3(0.0));
+  float mbGate = shutter > 0.0 ? smoothstep(1.5, 10.0, length(mvC.xy) * shutter) * 0.85 : 0.0;
+  vec3 dDiff, dSpec;
+  computeDemodDivisors(arC.xyz, sfC.xyz, arC.w, clamp(abs(nC.z), 0.2, 1.0), flags, mbGate, dDiff, dSpec);
+  float invExp = expS > 1e-6 ? (1.0 / expS) : 1.0;
+  vec3 hdr = (td * dDiff + ts * dSpec) * invExp;
+  oHdrOut = vec4(hdr, fbMask);
+}`;
+
+    // PASS 5: Screen Split-Curtain Composite + AgX Tone Map + Diagnostics
+    const PASS5_DISP_FS = `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 vUv;
+uniform sampler2D uSceneTex;
+uniform sampler2D uRawHdrLow;
+uniform sampler2D uNeuralHdr;
+uniform sampler2D uAccumRef;
+uniform sampler2D uAlbedoRough;
+uniform sampler2D uNormDepthId;
+uniform sampler2D uMotionVecs;
+uniform sampler2D uSpecF0Conf;
+uniform sampler2D uHistDiff;
+uniform sampler2D uHistSpec;
+uniform float uSplitX;
+uniform int uLeftMode;
+uniform int uRightMode;
+uniform vec2 uTargetRes;
+out vec4 oFragColor;
+
+vec3 agxTonemap(vec3 hdr, float expS) {
+  vec3 c = max(hdr * expS, vec3(0.0));
+  mat3 inset = mat3(
+    0.842479, 0.042328, 0.042375,
+    0.078433, 0.878468, 0.078433,
+    0.079223, 0.079166, 0.879143
+  );
+  c = inset * c;
+  vec3 x = c / (c + vec3(0.65));
+  vec3 lo = 12.92 * x;
+  vec3 hi = 1.055 * pow(max(x, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055;
+  return clamp(mix(lo, hi, step(vec3(0.0031308), x)), 0.0, 1.0);
+}
+
+vec3 evalModeColor(int mode, vec2 uv, ivec2 pxT, float expS) {
+  if (mode == 0) {
+    ivec2 pxI = clamp(pxT / 2, ivec2(0), ivec2(uTargetRes / 2.0) - 1);
+    return agxTonemap(texelFetch(uRawHdrLow, pxI, 0).xyz, expS);
+  } else if (mode == 1) {
+    return agxTonemap(texelFetch(uNeuralHdr, pxT, 0).xyz, expS);
+  } else if (mode == 2) {
+    return agxTonemap(texelFetch(uAccumRef, pxT, 0).xyz, expS);
+  } else if (mode == 3) {
+    // Top half: demodulated diffuse history | Bottom half: demodulated specular/caustic history
+    vec3 hd = exp(texelFetch(uHistDiff, pxT, 0).xyz) - 1.0;
+    vec3 hs = exp(texelFetch(uHistSpec, pxT, 0).xyz) - 1.0;
+    return uv.y > 0.5 ? agxTonemap(hd, 1.0) : agxTonemap(hs, 1.0);
+  } else if (mode == 4) {
+    vec2 mv = texelFetch(uMotionVecs, pxT, 0).xy;
+    return vec3(0.5 + clamp(mv.x * 0.04, -0.5, 0.5), 0.5 + clamp(mv.y * 0.04, -0.5, 0.5), clamp(length(mv) * 0.03, 0.0, 1.0));
+  } else if (mode == 5) {
+    vec4 mv = texelFetch(uMotionVecs, pxT, 0);
+    float conf = texelFetch(uSpecF0Conf, pxT, 0).w;
+    return vec3(0.5 + clamp(mv.z * 0.04, -0.5, 0.5), 0.5 + clamp(mv.w * 0.04, -0.5, 0.5), conf);
+  } else if (mode == 6) {
+    vec4 ar = texelFetch(uAlbedoRough, pxT, 0);
+    vec4 nd = texelFetch(uNormDepthId, pxT, 0);
+    return uv.x < uSplitX ? ar.xyz : (nd.xyx * 0.5 + 0.5);
+  } else {
+    vec4 nd = texelFetch(uNormDepthId, pxT, 0);
+    float dis = float((int(nd.w + 0.5) >> 4) & 1);
+    float fb = texelFetch(uNeuralHdr, pxT, 0).w;
+    return vec3(1.0 - dis, dis * 0.45, fb);
+  }
+}
+
+void main() {
+  vec4 h2 = texelFetch(uSceneTex, ivec2(2, 0), 0);
+  float expS = h2.z;
+  ivec2 pxT = clamp(ivec2(vUv * uTargetRes), ivec2(0), ivec2(uTargetRes) - 1);
+  int mode = vUv.x < uSplitX ? uLeftMode : uRightMode;
+  vec3 col = evalModeColor(mode, vUv, pxT, expS);
+  if (abs(vUv.x - uSplitX) * uTargetRes.x < 1.5) {
+    col = vec3(0.92, 0.94, 0.96);
+  }
+  oFragColor = vec4(col, 1.0);
+}`;
+
+    // Build Programs
+    const progPass1 = createProgram(FS_QUAD_VS, PASS1_FS);
+    const progPass2 = createProgram(FS_QUAD_VS, PASS2_FS);
+    const progPass2Accum = createProgram(FS_QUAD_VS, PASS2_ACCUM_FS);
+    const progPass3Stem = createProgram(FS_QUAD_VS, PASS3_STEM_FS);
+    const progPass3Res = createProgram(FS_QUAD_VS, PASS3_RES_FS);
+    const progPass3Head = createProgram(FS_QUAD_VS, PASS3_HEAD_FS);
+    const progPass4Synth = createProgram(FS_QUAD_VS, PASS4_SYNTH_FS);
+    const progPass5Disp = createProgram(FS_QUAD_VS, PASS5_DISP_FS);
+
+    const emptyVao = gl.createVertexArray();
+
+    function makeTex(w, h, internalFmt, fmt, type, filter, data = null) {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, internalFmt, w, h, 0, fmt, type, data);
+      return t;
+    }
+
+    function makeFbo(textures) {
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      const bufs = [];
+      for (let i = 0; i < textures.length; ++i) {
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, textures[i], 0);
+        bufs.push(gl.COLOR_ATTACHMENT0 + i);
+      }
+      gl.drawBuffers(bufs);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        failFatal("Framebuffer incomplete: status=0x" + status.toString(16));
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return fbo;
+    }
+
+    const sceneTex = makeTex(64, 16, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST, new Float32Array(64 * 16 * 4));
+    const weightsTex = makeTex(64, 17, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST, new Float32Array(64 * 17 * 4));
+
+    let resW = 1920, resH = 1080;
+    let intW = 960, intH = 540;
+    let gpuRes = null;
+
+    function allocResources(w, h) {
+      if (gpuRes) {
+        for (const t of gpuRes.allTex) gl.deleteTexture(t);
+        for (const f of gpuRes.allFbo) gl.deleteFramebuffer(f);
+      }
+      resW = w; resH = h;
+      intW = (w / 2) | 0; intH = (h / 2) | 0;
+      canvas.width = resW;
+      canvas.height = resH;
+      document.getElementById("telRes").textContent = `${resW}x${resH}`;
+
+      const tAlbedoRough = makeTex(resW, resH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tSpecF0Conf = makeTex(resW, resH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tNormDepth0 = makeTex(resW, resH, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tNormDepth1 = makeTex(resW, resH, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tMotionVecs = makeTex(resW, resH, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+
+      const tDemodDiff = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tDemodSpec = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tRawHdrLow = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+
+      const tFeatA0 = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tFeatA1 = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tFeatB0 = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tFeatB1 = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+
+      const tHead0 = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tHead1 = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tHead2 = makeTex(intW, intH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+
+      const tHistDiff0 = makeTex(resW, resH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.LINEAR);
+      const tHistDiff1 = makeTex(resW, resH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.LINEAR);
+      const tHistSpec0 = makeTex(resW, resH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.LINEAR);
+      const tHistSpec1 = makeTex(resW, resH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.LINEAR);
+      const tNeuralHdr = makeTex(resW, resH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+
+      const tAccum0 = makeTex(resW, resH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+      const tAccum1 = makeTex(resW, resH, gl.RGBA16F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+
+      const fPass1 = [
+        makeFbo([tAlbedoRough, tSpecF0Conf, tNormDepth0, tMotionVecs]),
+        makeFbo([tAlbedoRough, tSpecF0Conf, tNormDepth1, tMotionVecs]),
+      ];
+      const fPass2 = makeFbo([tDemodDiff, tDemodSpec, tRawHdrLow]);
+      const fPass3A = makeFbo([tFeatA0, tFeatA1]);
+      const fPass3B = makeFbo([tFeatB0, tFeatB1]);
+      const fPass3Head = makeFbo([tHead0, tHead1, tHead2]);
+      const fPass4 = [
+        makeFbo([tHistDiff0, tHistSpec0, tNeuralHdr]),
+        makeFbo([tHistDiff1, tHistSpec1, tNeuralHdr]),
+      ];
+      const fAccum = [makeFbo([tAccum0]), makeFbo([tAccum1])];
+
+      gpuRes = {
+        tAlbedoRough, tSpecF0Conf, tNormDepth: [tNormDepth0, tNormDepth1], tMotionVecs,
+        tDemodDiff, tDemodSpec, tRawHdrLow,
+        tFeatA: [tFeatA0, tFeatA1], tFeatB: [tFeatB0, tFeatB1],
+        tHead: [tHead0, tHead1, tHead2],
+        tHistDiff: [tHistDiff0, tHistDiff1], tHistSpec: [tHistSpec0, tHistSpec1],
+        tNeuralHdr, tAccum: [tAccum0, tAccum1],
+        fPass1, fPass2, fPass3A, fPass3B, fPass3Head, fPass4, fAccum,
+        allTex: [
+          tAlbedoRough, tSpecF0Conf, tNormDepth0, tNormDepth1, tMotionVecs,
+          tDemodDiff, tDemodSpec, tRawHdrLow, tFeatA0, tFeatA1, tFeatB0, tFeatB1,
+          tHead0, tHead1, tHead2, tHistDiff0, tHistDiff1, tHistSpec0, tHistSpec1,
+          tNeuralHdr, tAccum0, tAccum1,
+        ],
+        allFbo: [fPass1[0], fPass1[1], fPass2, fPass3A, fPass3B, fPass3Head, fPass4[0], fPass4[1], fAccum[0], fAccum[1]],
+        pp: 0,
+        histValid: 0,
+        accumIdx: 0,
+      };
+    }
+
+    function bindTex(prog, name, unit, tex) {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(gl.getUniformLocation(prog, name), unit);
+    }
+
+    // Studio State & WASM Bootstrap
+    let wasm = null;
+    const state = {
+      sceneId: 1,
+      holdout: false,
+      camYaw: 0.0,
+      camPitch: 0.22,
+      camDist: 1.95,
+      target: [0.0, 0.60, 0.0],
+      lowSpp: 2,
+      shutterRatio: 0.0,
+      splitX: 0.45,
+      leftMode: 0,
+      rightMode: 1,
+      paused: false,
+      pokeMode: false,
+      cursorXZ: [0.0, 0.0],
+      whipFrames: 0,
+      gravity: 1.0,
+      fpsAcc: 0,
+      fpsCnt: 0,
+      lastTime: performance.now(),
+    };
+
+    function resetCameraForScene(sid) {
+      if (sid === 1) {
+        state.camYaw = 0.0; state.camPitch = 0.16; state.camDist = 1.88; state.target = [0.0, 0.62, 0.0];
+      } else if (sid === 2) {
+        state.camYaw = 0.03; state.camPitch = 0.30; state.camDist = 2.65; state.target = [-0.05, 0.58, 0.05];
+      } else {
+        state.camYaw = 0.0; state.camPitch = 0.30; state.camDist = 2.65; state.target = [0.0, 0.62, -0.05];
+      }
+    }
+
+    async function gunzipBase64Bytes(b64) {
+      const bin = atob(b64);
+      const gzBytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; ++i) gzBytes[i] = bin.charCodeAt(i);
+      const ds = new DecompressionStream("gzip");
+      const stream = new Blob([gzBytes]).stream().pipeThrough(ds);
+      const ab = await new Response(stream).arrayBuffer();
+      return new Uint8Array(ab);
+    }
+
+    let isSw = false;
+    async function initWasm() {
+      const [wasmBytes, wBytes] = await Promise.all([
+        gunzipBase64Bytes(WASM_GZ_B64),
+        gunzipBase64Bytes(WEIGHTS_GZ_B64),
+      ]);
+      const wFloats = new Float32Array(wBytes.buffer, wBytes.byteOffset, wBytes.byteLength >> 2);
+      gl.bindTexture(gl.TEXTURE_2D, weightsTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 17, gl.RGBA, gl.FLOAT, wFloats);
+
+      const res = await WebAssembly.instantiate(wasmBytes.buffer, {});
+      wasm = res.instance.exports;
+      wasm.wasm_init(state.sceneId, 918273645, 0, state.holdout ? 1 : 0);
+      resetCameraForScene(state.sceneId);
+      const dbgExt = gl.getExtension("WEBGL_debug_renderer_info");
+      const glRenderer = dbgExt ? String(gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) || "") : String(gl.getParameter(gl.RENDERER) || "");
+      isSw = /swiftshader|llvmpipe|software|warp/i.test(glRenderer);
+      const startW = isSw ? 640 : 1920;
+      const startH = isSw ? 360 : 1080;
+      if (isSw) {
+        document.getElementById("selRes").value = "640x360";
+      }
+      allocResources(startW, startH);
+      requestAnimationFrame(renderLoop);
+    }
+
+    function bindCommonUniforms(prog) {
+      bindTex(prog, "uSceneTex", 0, sceneTex);
+      bindTex(prog, "uWeightsTex", 1, weightsTex);
+    }
+
+    function renderLoop(now) {
+      const dtMs = now - state.lastTime;
+      state.lastTime = now;
+      state.fpsAcc += dtMs;
+      state.fpsCnt += 1;
+      if (state.fpsCnt >= 15) {
+        const avgMs = state.fpsAcc / state.fpsCnt;
+        const fps = 1000.0 / Math.max(avgMs, 0.1);
+        document.getElementById("telFps").textContent = fps.toFixed(1);
+        document.getElementById("telMs").textContent = avgMs.toFixed(1) + " ms";
+        state.fpsAcc = 0;
+        state.fpsCnt = 0;
+      }
+
+      if (state.whipFrames > 0) {
+        state.camYaw += 0.24;
+        state.whipFrames -= 1;
+      }
+
+      // 1. Step Rust WASM deterministic kernel
+      wasm.wasm_step_frame(
+        state.paused ? 0 : 4,
+        state.camYaw,
+        state.camPitch,
+        state.camDist,
+        state.target[0],
+        state.target[1],
+        state.target[2],
+        resW,
+        resH,
+        state.lowSpp,
+        state.shutterRatio,
+        state.cursorXZ[0],
+        state.cursorXZ[1]
+      );
+
+      // Zero-copy upload of 64x16 RGBA32F SCENE_TEX
+      const ptr = wasm.wasm_scene_tex_ptr();
+      const sceneView = new Float32Array(wasm.memory.buffer, ptr, 64 * 16 * 4);
+      gl.bindTexture(gl.TEXTURE_2D, sceneTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 16, gl.RGBA, gl.FLOAT, sceneView);
+
+      const cur = gpuRes.pp;
+      const prv = 1 - cur;
+      gl.bindVertexArray(emptyVao);
+
+      // Pass 1: Target-Res Primary Visibility + Pose-Pair MVs
+      gl.bindFramebuffer(gl.FRAMEBUFFER, gpuRes.fPass1[cur]);
+      gl.viewport(0, 0, resW, resH);
+      gl.useProgram(progPass1);
+      bindCommonUniforms(progPass1);
+      bindTex(progPass1, "uPrevDepthIdTex", 2, gpuRes.tNormDepth[prv]);
+      gl.uniform2f(gl.getUniformLocation(progPass1, "uTargetRes"), resW, resH);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Pass 2: Internal-Res Phase-Coupled Split-Lobe Path Tracer
+      gl.bindFramebuffer(gl.FRAMEBUFFER, gpuRes.fPass2);
+      gl.viewport(0, 0, intW, intH);
+      gl.useProgram(progPass2);
+      bindCommonUniforms(progPass2);
+      bindTex(progPass2, "uAlbedoRough", 2, gpuRes.tAlbedoRough);
+      bindTex(progPass2, "uSpecF0Conf", 3, gpuRes.tSpecF0Conf);
+      bindTex(progPass2, "uNormDepthId", 4, gpuRes.tNormDepth[cur]);
+      bindTex(progPass2, "uMotionVecs", 5, gpuRes.tMotionVecs);
+      gl.uniform2f(gl.getUniformLocation(progPass2, "uTargetRes"), resW, resH);
+      gl.uniform2f(gl.getUniformLocation(progPass2, "uInternalRes"), intW, intH);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Optional progressive High-SPP Reference Accumulation when mode 2 visible
+      if (state.leftMode === 2 || state.rightMode === 2) {
+        if (!state.paused || state.whipFrames > 0) gpuRes.accumIdx = 0;
+        if (gpuRes.accumIdx < 1024) {
+          const ac = gpuRes.accumIdx & 1;
+          const ap = 1 - ac;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, gpuRes.fAccum[ac]);
+          gl.viewport(0, 0, resW, resH);
+          gl.useProgram(progPass2Accum);
+          bindCommonUniforms(progPass2Accum);
+          bindTex(progPass2Accum, "uPrevAccumTex", 6, gpuRes.tAccum[ap]);
+          gl.uniform2f(gl.getUniformLocation(progPass2Accum, "uTargetRes"), resW, resH);
+          gl.uniform1i(gl.getUniformLocation(progPass2Accum, "uAccumSampleIdx"), gpuRes.accumIdx);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          gpuRes.accumIdx += 1;
+        }
+      } else {
+        gpuRes.accumIdx = 0;
+      }
+
+      // Pass 3a: Neural Stem (16 -> 8) + Dual History Warp
+      gl.bindFramebuffer(gl.FRAMEBUFFER, gpuRes.fPass3A);
+      gl.viewport(0, 0, intW, intH);
+      gl.useProgram(progPass3Stem);
+      bindCommonUniforms(progPass3Stem);
+      bindTex(progPass3Stem, "uDemodDiffLow", 2, gpuRes.tDemodDiff);
+      bindTex(progPass3Stem, "uDemodSpecLow", 3, gpuRes.tDemodSpec);
+      bindTex(progPass3Stem, "uHistDiff", 4, gpuRes.tHistDiff[prv]);
+      bindTex(progPass3Stem, "uHistSpec", 5, gpuRes.tHistSpec[prv]);
+      bindTex(progPass3Stem, "uNormDepthId", 6, gpuRes.tNormDepth[cur]);
+      bindTex(progPass3Stem, "uSpecF0Conf", 7, gpuRes.tSpecF0Conf);
+      bindTex(progPass3Stem, "uMotionVecs", 8, gpuRes.tMotionVecs);
+      bindTex(progPass3Stem, "uAlbedoRough", 9, gpuRes.tAlbedoRough);
+      gl.uniform2f(gl.getUniformLocation(progPass3Stem, "uTargetRes"), resW, resH);
+      gl.uniform2f(gl.getUniformLocation(progPass3Stem, "uInternalRes"), intW, intH);
+      gl.uniform1i(gl.getUniformLocation(progPass3Stem, "uHistValid"), gpuRes.histValid);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Pass 3b-d: Dilated Residual Blocks (d = 1, 2, 4)
+      const resSpecs = [
+        [gpuRes.fPass3B, gpuRes.tFeatA, 1, 418 + 1160],
+        [gpuRes.fPass3A, gpuRes.tFeatB, 2, 418 + 1160 + 584],
+        [gpuRes.fPass3B, gpuRes.tFeatA, 4, 418 + 1160 + 584 * 2],
+      ];
+      gl.useProgram(progPass3Res);
+      bindCommonUniforms(progPass3Res);
+      gl.uniform2f(gl.getUniformLocation(progPass3Res, "uInternalRes"), intW, intH);
+      for (const [fbo, srcFeats, dil, wOff] of resSpecs) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        bindTex(progPass3Res, "uFeat0", 2, srcFeats[0]);
+        bindTex(progPass3Res, "uFeat1", 3, srcFeats[1]);
+        gl.uniform1i(gl.getUniformLocation(progPass3Res, "uDilation"), dil);
+        gl.uniform1i(gl.getUniformLocation(progPass3Res, "uWeightOffset"), wOff);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+
+      // Pass 3e: Prediction Head (8 -> 12)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, gpuRes.fPass3Head);
+      gl.useProgram(progPass3Head);
+      bindCommonUniforms(progPass3Head);
+      bindTex(progPass3Head, "uFeat0", 2, gpuRes.tFeatB[0]);
+      bindTex(progPass3Head, "uFeat1", 3, gpuRes.tFeatB[1]);
+      gl.uniform2f(gl.getUniformLocation(progPass3Head, "uInternalRes"), intW, intH);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Pass 4: Target-Res Synthesis, fallback_mask, History Update & Remodulation
+      gl.bindFramebuffer(gl.FRAMEBUFFER, gpuRes.fPass4[cur]);
+      gl.viewport(0, 0, resW, resH);
+      gl.useProgram(progPass4Synth);
+      bindCommonUniforms(progPass4Synth);
+      bindTex(progPass4Synth, "uDemodDiffLow", 2, gpuRes.tDemodDiff);
+      bindTex(progPass4Synth, "uDemodSpecLow", 3, gpuRes.tDemodSpec);
+      bindTex(progPass4Synth, "uHistDiff", 4, gpuRes.tHistDiff[prv]);
+      bindTex(progPass4Synth, "uHistSpec", 5, gpuRes.tHistSpec[prv]);
+      bindTex(progPass4Synth, "uAlbedoRough", 6, gpuRes.tAlbedoRough);
+      bindTex(progPass4Synth, "uSpecF0Conf", 7, gpuRes.tSpecF0Conf);
+      bindTex(progPass4Synth, "uNormDepthId", 8, gpuRes.tNormDepth[cur]);
+      bindTex(progPass4Synth, "uMotionVecs", 9, gpuRes.tMotionVecs);
+      bindTex(progPass4Synth, "uHead0", 10, gpuRes.tHead[0]);
+      bindTex(progPass4Synth, "uHead1", 11, gpuRes.tHead[1]);
+      bindTex(progPass4Synth, "uHead2", 12, gpuRes.tHead[2]);
+      gl.uniform2f(gl.getUniformLocation(progPass4Synth, "uTargetRes"), resW, resH);
+      gl.uniform2f(gl.getUniformLocation(progPass4Synth, "uInternalRes"), intW, intH);
+      gl.uniform1i(gl.getUniformLocation(progPass4Synth, "uHistValid"), gpuRes.histValid);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Pass 5: Display Composite + AgX Tone Map
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, resW, resH);
+      gl.useProgram(progPass5Disp);
+      bindTex(progPass5Disp, "uSceneTex", 0, sceneTex);
+      bindTex(progPass5Disp, "uRawHdrLow", 1, gpuRes.tRawHdrLow);
+      bindTex(progPass5Disp, "uNeuralHdr", 2, gpuRes.tNeuralHdr);
+      bindTex(progPass5Disp, "uAccumRef", 3, gpuRes.tAccum[Math.max(0, gpuRes.accumIdx - 1) & 1]);
+      bindTex(progPass5Disp, "uAlbedoRough", 4, gpuRes.tAlbedoRough);
+      bindTex(progPass5Disp, "uNormDepthId", 5, gpuRes.tNormDepth[cur]);
+      bindTex(progPass5Disp, "uMotionVecs", 6, gpuRes.tMotionVecs);
+      bindTex(progPass5Disp, "uSpecF0Conf", 7, gpuRes.tSpecF0Conf);
+      bindTex(progPass5Disp, "uHistDiff", 8, gpuRes.tHistDiff[cur]);
+      bindTex(progPass5Disp, "uHistSpec", 9, gpuRes.tHistSpec[cur]);
+      gl.uniform1f(gl.getUniformLocation(progPass5Disp, "uSplitX"), state.splitX);
+      gl.uniform1i(gl.getUniformLocation(progPass5Disp, "uLeftMode"), state.leftMode);
+      gl.uniform1i(gl.getUniformLocation(progPass5Disp, "uRightMode"), state.rightMode);
+      gl.uniform2f(gl.getUniformLocation(progPass5Disp, "uTargetRes"), resW, resH);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gpuRes.pp = prv;
+      gpuRes.histValid = 1;
+
+      // Update Manifest & Telemetry UI on initial frames and every 6 frames
+      const frameIdx = Math.round(sceneView[3]);
+      if (frameIdx <= 2 || (frameIdx % 6) === 0 || state.paused) {
+        const mPtr = wasm.wasm_manifest_ptr();
+        const mLen = wasm.wasm_manifest_len();
+        const mStr = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, mPtr, mLen));
+        try {
+          const man = JSON.parse(mStr);
+          document.getElementById("telTick").textContent = man.timing.curr_sim_tick;
+          document.getElementById("telStep").textContent = man.illumination_step_score.toFixed(2);
+          document.getElementById("telPhase").textContent = `[${man.resolution.subpixel_phase_xy[0]},${man.resolution.subpixel_phase_xy[1]}]`;
+          document.getElementById("telGong").textContent = String(man.gong_hit);
+          document.getElementById("telShut").textContent = man.shutter_tripped ? "TRIPPED" : "open";
+          document.getElementById("manifestBox").textContent = JSON.stringify(man, null, 2);
+          const maxHist = wasm.wasm_history_len();
+          document.getElementById("rngScrub").max = String(Math.max(1, maxHist - 1));
+        } catch (_) {}
+      }
+
+      requestAnimationFrame(renderLoop);
+    }
+
+    // Interactive Controls
+    function switchScene(sid) {
+      state.sceneId = sid;
+      document.querySelectorAll(".scene-tabs .btn[data-scene]").forEach(b => {
+        b.classList.toggle("active", Number(b.dataset.scene) === sid);
+      });
+      state.paused = false;
+      document.getElementById("btnPause").textContent = "Pause";
+      document.getElementById("rngScrub").value = "0";
+      document.getElementById("valScrub").textContent = "live";
+      resetCameraForScene(sid);
+      wasm.wasm_init(sid, 918273645, 0, state.holdout ? 1 : 0);
+      gpuRes.histValid = 0;
+      gpuRes.accumIdx = 0;
+    }
+
+    document.querySelectorAll(".scene-tabs .btn[data-scene]").forEach(b => {
+      b.addEventListener("click", () => switchScene(Number(b.dataset.scene)));
+    });
+    document.getElementById("btnHoldout").addEventListener("click", (e) => {
+      state.holdout = !state.holdout;
+      e.target.textContent = "Hold-Out: " + (state.holdout ? "ON" : "OFF");
+      e.target.classList.toggle("active", state.holdout);
+      switchScene(state.sceneId);
+    });
+
+    document.getElementById("selRes").addEventListener("change", (e) => {
+      const [w, h] = e.target.value.split("x").map(Number);
+      allocResources(w, h);
+    });
+    document.getElementById("rngSpp").addEventListener("input", (e) => {
+      state.lowSpp = Number(e.target.value);
+      document.getElementById("valSpp").textContent = `${state.lowSpp} spp`;
+    });
+    document.getElementById("rngShutter").addEventListener("input", (e) => {
+      state.shutterRatio = Number(e.target.value);
+      document.getElementById("valShutter").textContent = state.shutterRatio.toFixed(2);
+    });
+    document.getElementById("rngSplit").addEventListener("input", (e) => {
+      state.splitX = Number(e.target.value);
+      document.getElementById("valSplit").textContent = `${Math.round(state.splitX * 100)}%`;
+      document.getElementById("curtainHandle").style.left = `${state.splitX * 100}%`;
+    });
+    document.getElementById("selLeftMode").addEventListener("change", (e) => {
+      state.leftMode = Number(e.target.value);
+    });
+    document.getElementById("selRightMode").addEventListener("change", (e) => {
+      state.rightMode = Number(e.target.value);
+    });
+
+    document.getElementById("btnPause").addEventListener("click", (e) => {
+      state.paused = !state.paused;
+      wasm.wasm_set_paused(state.paused ? 1 : 0);
+      e.target.textContent = state.paused ? "Resume" : "Pause";
+      e.target.classList.toggle("active", state.paused);
+    });
+    document.getElementById("btnPokeMode").addEventListener("click", (e) => {
+      state.pokeMode = !state.pokeMode;
+      e.target.textContent = "Poke Mode: " + (state.pokeMode ? "ON" : "OFF");
+      e.target.classList.toggle("active", state.pokeMode);
+      canvas.classList.toggle("poke-mode", state.pokeMode);
+    });
+    document.getElementById("btnShutter").addEventListener("click", () => wasm.wasm_toggle_shutter());
+    document.getElementById("btnSpawn").addEventListener("click", () => wasm.wasm_spawn_extra());
+    document.getElementById("btnWhip").addEventListener("click", () => { state.whipFrames = 14; });
+    document.getElementById("btnReset").addEventListener("click", () => switchScene(state.sceneId));
+    document.getElementById("rngGravity").addEventListener("input", (e) => {
+      state.gravity = Number(e.target.value);
+      wasm.wasm_set_gravity(state.gravity);
+      document.getElementById("valGravity").textContent = `${state.gravity.toFixed(2)} g`;
+    });
+    document.getElementById("rngScrub").addEventListener("input", (e) => {
+      const back = Number(e.target.value);
+      if (back > 0) {
+        state.paused = true;
+        wasm.wasm_set_paused(1);
+        document.getElementById("btnPause").textContent = "Resume";
+        wasm.wasm_scrub_history(back, resW, resH, state.lowSpp, state.shutterRatio);
+        document.getElementById("valScrub").textContent = `-${back}f`;
+      } else {
+        document.getElementById("valScrub").textContent = "live";
+      }
+    });
+    document.getElementById("btnFullscreen").addEventListener("click", () => {
+      const wrap = document.getElementById("viewportWrap");
+      if (!document.fullscreenElement) wrap.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    });
+
+    // Mouse Orbit, Curtain Drag, Scene 3 Cursor Spotlight & Click-to-Poke Raycast
+    let dragging = false;
+    let dragCurtain = false;
+    let lastX = 0, lastY = 0;
+
+    document.getElementById("curtainKnob").addEventListener("mousedown", (e) => {
+      e.stopPropagation();
+      dragCurtain = true;
+    });
+
+    canvas.addEventListener("mousedown", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const u = (e.clientX - rect.left) / rect.width;
+      const v = 1.0 - (e.clientY - rect.top) / rect.height;
+
+      if (e.shiftKey || state.pokeMode) {
+        const ptr = wasm.wasm_scene_tex_ptr();
+        const sv = new Float32Array(wasm.memory.buffer, ptr, 64 * 16 * 4);
+        const camPos = [sv[16], sv[17], sv[18]]; // texel (4, 0)
+        // Compute ray direction from invVP stored at texels (16..19, 0) -> offset 64..79
+        const ndcX = u * 2.0 - 1.0;
+        const ndcY = v * 2.0 - 1.0;
+        const m = sv.subarray(64, 80);
+        const wx = m[0]*ndcX + m[4]*ndcY + m[8] + m[12];
+        const wy = m[1]*ndcX + m[5]*ndcY + m[9] + m[13];
+        const wz = m[2]*ndcX + m[6]*ndcY + m[10] + m[14];
+        const ww = m[3]*ndcX + m[7]*ndcY + m[11] + m[15];
+        const dx = wx / ww - camPos[0];
+        const dy = wy / ww - camPos[1];
+        const dz = wz / ww - camPos[2];
+        const len = Math.hypot(dx, dy, dz) || 1.0;
+        wasm.wasm_poke_ray(camPos[0], camPos[1], camPos[2], dx / len, dy / len, dz / len, 1.35);
+        return;
+      }
+
+      if (Math.abs(u - state.splitX) < 0.025) {
+        dragCurtain = true;
+      } else {
+        dragging = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+      }
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      if (dragCurtain) {
+        const u = Math.max(0.0, Math.min(1.0, (e.clientX - rect.left) / rect.width));
+        state.splitX = u;
+        document.getElementById("rngSplit").value = u.toFixed(2);
+        document.getElementById("valSplit").textContent = `${Math.round(u * 100)}%`;
+        document.getElementById("curtainHandle").style.left = `${u * 100}%`;
+        return;
+      }
+      if (dragging) {
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        state.camYaw -= dx * 0.006;
+        state.camPitch = Math.max(-0.25, Math.min(1.2, state.camPitch + dy * 0.006));
+      } else if (state.sceneId === 3 && e.target === canvas) {
+        const u = (e.clientX - rect.left) / rect.width;
+        const v = (e.clientY - rect.top) / rect.height;
+        state.cursorXZ = [(u - 0.5) * 2.4, (v - 0.5) * 2.0];
+      }
+    });
+
+    window.addEventListener("mouseup", () => {
+      dragging = false;
+      dragCurtain = false;
+    });
+
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      state.camDist = Math.max(0.75, Math.min(5.0, state.camDist + e.deltaY * 0.0015));
+    }, { passive: false });
+
+    initWasm().catch(err => failFatal(String(err)));
+  })();
+  </script>
+</body>
+</html>

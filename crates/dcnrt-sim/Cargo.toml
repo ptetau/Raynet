@@ -1,0 +1,13 @@
+[package]
+name = "dcnrt-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+dcnrt-math = { path = "../dcnrt-math" }
+libm = "0.2"
